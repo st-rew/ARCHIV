@@ -1,0 +1,30 @@
+name: Windows portable
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest -v test_engine
+      - run: python app.py --smoke-test
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name START --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon app.py
+      - shell: pwsh
+        run: |
+          Copy-Item README.md dist/START/Anleitung.txt
+          $p = Start-Process -FilePath "dist/START/START.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Portable smoke test failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaDuplicateFinder-Windows-x64
+          path: dist/START/
+          if-no-files-found: error

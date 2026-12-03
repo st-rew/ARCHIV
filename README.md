@@ -1,3 +1,6 @@
-# MediaDuplicateFinder
-
-Portabler, lokaler Foto- und Video-Duplikatfinder für Windows x64. Keine automatischen Löschungen. Projekt in Entwicklung; zunächst nur mit Testdateien verwenden.
+# MediaDuplicateFinder – Vorschauversion
+Portable Windows-x64-Anwendung, offline, keine Installation. Ordner hinzufügen, suchen, Treffer anklicken, beide Dateien prüfen, gezielt markieren und gemeinsam in den Papierkorb verschieben. Keine automatische Löschung. Zunächst mit Kopien testen.
+Exakte SHA-256-Treffer, ähnliche Fotos per Bildfingerabdruck, Videos per zeitlich ausgerichteter Bildsequenz. Teiltreffer sind Hinweise, keine Beweise. Tonspuren werden nicht verglichen. Integrierte Videovorschau ohne Ton; externes Öffnen mit Windows-Standardplayer möglich. Stark zugeschnittene, gedrehte, beschleunigte Videos oder sehr kurze/statische Clips können übersehen werden.
+Nur feste lokale Laufwerke für Papierkorboperationen; keine endgültige Löschfunktion. Dateien werden vor dem Verschieben auf unveränderte Größe und Zeitstempel geprüft. Mindestens ein direkt zugeordneter Treffer muss erhalten bleiben. Exakte Treffer zusätzlich erneut gehasht.
+Suchstand wird lokal als JSON gespeichert; keine Medien hochladen. Unterstützte Formate hängen von den mitgelieferten Decodern ab. Fehlermeldungen beachten. Windows kann eine Warnung wegen fehlender Signatur anzeigen.
+Build: GitHub Actions > Windows portable > Artifacts > MediaDuplicateFinder-Windows-x64. ZIP vollständig entpacken, START.exe ausführen. 

@@ -1,0 +1,42 @@
+import tempfile, unittest, threading, shutil
+from pathlib import Path
+import cv2
+import numpy as np
+from PIL import Image
+from engine import scan, deletion_plan, video_match, signature, Cancelled
+class Tests(unittest.TestCase):
+    def test_exact_and_resize(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);rng=np.random.default_rng(42)
+            # Distinct large blocks survive resize and JPEG compression.
+            rgb=cv2.resize(rng.integers(0,256,(12,12,3),dtype=np.uint8),(240,240),interpolation=cv2.INTER_NEAREST)
+            Image.fromarray(rgb).save(p/'a.png');shutil.copyfile(p/'a.png',p/'renamed.png')
+            Image.fromarray(rgb).resize((120,120)).save(p/'smaller.jpg',quality=90)
+            Image.fromarray(255-rgb).save(p/'different.png')
+            r=scan([d,d],threading.Event());self.assertEqual(len(r['entries']),4)
+            self.assertEqual(sum(x['kind']=='Exakt' for x in r['pairs']),1)
+            self.assertGreaterEqual(sum(x['kind']=='Ähnliches Foto' for x in r['pairs']),1)
+            exact=next(x for x in r['pairs'] if x['kind']=='Exakt')
+            self.assertEqual(len(deletion_plan(r,{exact['a']})),1)
+            with self.assertRaises(ValueError):deletion_plan(r,set(range(len(r['entries']))))
+    def test_video_clip_real(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);rng=np.random.default_rng(4)
+            frames=[cv2.resize(rng.integers(0,256,(12,12,3),dtype=np.uint8),(160,120),interpolation=cv2.INTER_NEAREST) for _ in range(20)]
+            def write(path,seq,w,h):
+                out=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'MJPG'),4,(w,h))
+                self.assertTrue(out.isOpened())
+                for fr in seq:
+                    for _ in range(4):out.write(cv2.resize(fr,(w,h)))
+                out.release()
+            write(p/'full.avi',frames,160,120);write(p/'clip.avi',frames[5:15],80,60)
+            write(p/'other.avi',[255-f for f in frames],160,120)
+            r=scan([d],threading.Event())
+            matches=[x for x in r['pairs'] if x['kind']=='Video-Teilinhalte']
+            self.assertEqual(len(matches),1,r)
+            m=matches[0];self.assertAlmostEqual(max(m['offset_a'],m['offset_b']),5,delta=.5)
+            self.assertGreaterEqual(m['score'],85)
+    def test_cancel(self):
+        stop=threading.Event();stop.set()
+        with self.assertRaises(Cancelled):scan(['.'],stop)
+if __name__=='__main__':unittest.main()
