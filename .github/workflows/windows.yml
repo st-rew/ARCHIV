@@ -17,7 +17,12 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest -v test_engine
-      - run: python app.py --smoke-test
+      - run: python app.py --smoke-test --capture-ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Oberflaeche-V1.4
+          path: UI-Windows-*.png
+          if-no-files-found: error
       - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name START --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon --hidden-import win32com.client app.py
       - shell: pwsh
         run: |
@@ -56,6 +61,6 @@ jobs:
           Write-Host "Replacement executable passed against both V1.1 and V1.2 libraries"
       - uses: actions/upload-artifact@v4
         with:
-          name: MediaDuplicateFinder-V1.3-Nur-START
+          name: MediaDuplicateFinder-V1.4-Nur-START
           path: dist/START/START.exe
           if-no-files-found: error

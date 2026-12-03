@@ -13,3 +13,6 @@ Löschkästchen direkt in jeder Trefferzeile (A/B), zusätzliche echte Häkchen 
 
 ## V1.3
 Feste Löschleiste, horizontal und vertikal scrollbar, Strg +/- oder Zoomtasten. Suchstand.json kann ohne erneute Analyse geladen werden, sofern Dateien unverändert sind. Die Austausch-EXE wird mit den vorhandenen Bibliotheken der V1.1 und V1.2 getestet.
+
+## V1.4
+Löschleiste und direkte Einzelaktionen oberhalb der scrollbaren Ergebnisliste. Keine eingebauten Videoplayer. Kleine optionale Vorschaubilder, automatische Ausblendung bei kleinen Fenstern. Ordner A/B öffnen Windows-Explorer. Suchstand weiterverwendbar. Die Windows-CI erfasst Bildschirmfotos der Oberfläche.
