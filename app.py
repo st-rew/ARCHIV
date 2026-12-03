@@ -1,10 +1,10 @@
 import os, sys, json, queue, threading, time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox, simpledialog, font as tkfont
 from PIL import Image, ImageTk, ImageOps
 import cv2
-from engine import scan, Cancelled, deletion_plan, rename_media
+from engine import scan, Cancelled, deletion_plan, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
@@ -64,10 +64,23 @@ class Preview(ttk.Frame):
             except OSError as err: messagebox.showerror('Öffnen',str(err))
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title('MediaDuplicateFinder V1.2'); self.geometry('1050x690'); self.minsize(760,480)
+        super().__init__(); self.title('MediaDuplicateFinder V1.3'); self.geometry('850x580'); self.minsize(440,300)
         self.roots=[]; self.data=None; self.marked=set(); self.current=None; self.busy=False; self.q=queue.Queue(); self.stop=threading.Event(); self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
-        top=ttk.Frame(self,padding=10); top.pack(fill='x')
+        self.canvas=tk.Canvas(self,highlightthickness=0)
+        self.body=ttk.Frame(self.canvas)
+        self.body_id=self.canvas.create_window((0,0),window=self.body,anchor='nw')
+        self.scroll=ttk.Scrollbar(self,orient='vertical',command=self.canvas.yview)
+        self.hscroll=ttk.Scrollbar(self,orient='horizontal',command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=self.scroll.set,xscrollcommand=self.hscroll.set)
+        self.body.bind('<Configure>',lambda e:self.canvas.configure(scrollregion=self.canvas.bbox('all')))
+        self.canvas.bind('<Configure>',lambda e:self.canvas.itemconfigure(self.body_id,width=max(690,e.width)))
+        self.bind_all('<MouseWheel>',self.wheel,add='+')
+        self.bind('<Control-minus>',lambda e:self.zoom(-1))
+        self.bind('<Control-plus>',lambda e:self.zoom(1))
+        self.bind('<Control-KP_Subtract>',lambda e:self.zoom(-1))
+        self.bind('<Control-KP_Add>',lambda e:self.zoom(1))
+        top=ttk.Frame(self.body,padding=5); top.pack(fill='x')
         ttk.Label(top,text='Foto- und Video-Duplikate',font=('Segoe UI',18,'bold')).pack(anchor='w')
         self.folders=tk.Listbox(top,height=2,selectmode='extended'); self.folders.pack(fill='x',pady=4)
         bar=ttk.Frame(top); bar.pack(fill='x')
@@ -77,32 +90,45 @@ class App(tk.Tk):
         self.status=ttk.Label(top,text='Bereit. Keine Datei wird automatisch gelöscht.'); self.status.pack(anchor='w',pady=4)
         self.progress=ttk.Progressbar(top,mode='indeterminate'); self.progress.pack(fill='x')
         # Always-visible controls come BEFORE the expanding results and previews.
-        actions=ttk.Frame(self,padding=(10,2)); actions.pack(fill='x')
-        self.deletebutton=tk.Button(actions,text='0 markierte Dateien in Papierkorb',command=self.delete,bg='#a52020',fg='white',activebackground='#7c1717',activeforeground='white',disabledforeground='#dedede',font=('Segoe UI',11,'bold'),padx=9,pady=4)
-        self.deletebutton.pack(side='left',padx=(0,8))
-        ttk.Button(actions,text='Markierte ansehen',command=self.review).pack(side='left',padx=2)
-        ttk.Button(actions,text='Auswahl leeren',command=self.clear_marks).pack(side='left',padx=2)
-        self.summary=ttk.Label(self,padding=(10,3)); self.summary.pack(fill='x')
+        actions=ttk.Frame(self,padding=3); actions.pack(side='top',fill='x')
+        self.deletebutton=tk.Button(actions,text='0 löschen → Papierkorb',command=self.delete,bg='#a52020',fg='white',activebackground='#7c1717',activeforeground='white',disabledforeground='#dedede',font='TkDefaultFont',padx=9,pady=4)
+        self.deletebutton.grid(row=0,column=0,sticky='w')
+        ttk.Button(actions,text='Suchstand laden',command=self.load).grid(row=0,column=1,sticky='w')
+        ttk.Button(actions,text='Markierte ansehen',command=self.review).grid(row=1,column=0,sticky='w')
+        ttk.Button(actions,text='Auswahl leeren',command=self.clear_marks).grid(row=1,column=1,sticky='w')
+        self.summary=ttk.Label(self,padding=2); self.summary.pack(fill='x')
         pairbar=ttk.Frame(self,padding=(10,2)); pairbar.pack(fill='x')
         self.markvars=[tk.BooleanVar(),tk.BooleanVar()]
         self.markbuttons=[]; self.renamebuttons=[]
         for i,k in enumerate(('A','B')):
             b=ttk.Checkbutton(pairbar,text=f'Datei {k} löschen',variable=self.markvars[i],command=lambda j=i:self.mark(j))
-            b.pack(side='left',padx=(0,5));self.markbuttons.append(b)
-            r=ttk.Button(pairbar,text=f'{k} umbenennen',command=lambda j=i:self.rename(j));r.pack(side='left',padx=(0,12));self.renamebuttons.append(r)
-        ttk.Label(self,text='Klick in „Löschen A/B“ setzt oder entfernt das Häkchen. Klick auf den Dateinamen zeigt die Vorschau.',padding=(10,2)).pack(fill='x')
-        result=ttk.Frame(self,padding=(10,0)); result.pack(fill='both',expand=True)
+            b.grid(row=i,column=0,sticky='w');self.markbuttons.append(b)
+            r=ttk.Button(pairbar,text=f'{k} umbenennen',command=lambda j=i:self.rename(j));r.grid(row=i,column=1,sticky='w');self.renamebuttons.append(r)
+        ttk.Button(pairbar,text='−',width=3,command=lambda:self.zoom(-1)).grid(row=0,column=2)
+        ttk.Button(pairbar,text='+',width=3,command=lambda:self.zoom(1)).grid(row=1,column=2)
+        self.hscroll.pack(side='bottom',fill='x');self.scroll.pack(side='right',fill='y');self.canvas.pack(fill='both',expand=True)
+        ttk.Label(self.body,text='Klick in „Löschen A/B“ setzt oder entfernt das Häkchen. Klick auf den Dateinamen zeigt die Vorschau.',padding=(10,2)).pack(fill='x')
+        result=ttk.Frame(self.body,padding=(5,0));self.result=result; result.pack(fill='both',expand=True)
         self.tree=ttk.Treeview(result,columns=('mark_a','left','mark_b','right','kind','score'),show='headings',height=5,selectmode='browse')
         for c,title,w in [('mark_a','Löschen A',82),('left','Datei A',180),('mark_b','Löschen B',82),('right','Datei B',180),('kind','Trefferart',125),('score','Bildtreffer',75)]:
             self.tree.heading(c,text=title); self.tree.column(c,width=w,minwidth=w if c not in ('left','right') else 95,stretch=c in ('left','right'),anchor='center' if c in ('mark_a','mark_b','score') else 'w')
         scroll=ttk.Scrollbar(result,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewSelect>>',self.select); self.tree.bind('<Button-1>',self.tree_click)
-        self.detail=ttk.Label(self,text='Treffer anklicken, um beide Dateien zu prüfen.',padding=6); self.detail.pack(fill='x')
-        previews=ttk.Frame(self); previews.pack(fill='both',expand=True)
+        self.detail=ttk.Label(self.body,text='Treffer anklicken, um beide Dateien zu prüfen.',padding=6); self.detail.pack(fill='x')
+        previews=ttk.Frame(self.body); previews.pack(fill='both',expand=True)
         self.pv=[Preview(previews),Preview(previews)]
         for p in self.pv:p.pack(side='left',fill='both',expand=True)
         self.update_summary()
         self.after(100,self.poll)
+    def wheel(self,event):
+        if event.widget.winfo_toplevel()!=self:return
+        if isinstance(event.widget,(ttk.Treeview,tk.Listbox)):return
+        if event.delta:self.canvas.yview_scroll(-1 if event.delta>0 else 1,'units')
+    def zoom(self,d):
+        for name in ('TkDefaultFont','TkTextFont','TkHeadingFont','TkMenuFont','TkFixedFont'):
+            f=tkfont.nametofont(name);n=f.cget('size');f.configure(size=(1 if n>=0 else -1)*max(6,min(18,abs(n)+d)))
+        self.update_idletasks()
+        return 'break'
     def on_close(self):
         if self.busy:
             self.stop.set(); return
@@ -144,13 +170,15 @@ class App(tk.Tk):
         try:
             tmp=STATE.with_suffix('.tmp');tmp.write_text(json.dumps(self.data,ensure_ascii=False),encoding='utf-8');tmp.replace(STATE)
         except OSError as e:self.status.configure(text=f'Suchstand nicht gespeichert: {e}')
-    def load(self):
+    def load(self,path=None):
         if self.busy:return
+        if path is None:path=STATE if STATE.exists() else filedialog.askopenfilename(title='Suchstand auswählen',filetypes=[('Suchstand','*.json')])
+        if not path:return
         try:
-            d=json.loads(STATE.read_text(encoding='utf-8'))
-            if not isinstance(d.get('entries'),list) or not isinstance(d.get('pairs'),list): raise ValueError('Ungültiger Suchstand')
-            # Saved results are review-only. Re-scan before any deletion.
-            self.data=d; self.loaded=True; self.marked.clear();self.fill();self.status.configure(text='Suchstand geladen (nur Ansicht). Vor Löschung erneut suchen.')
+            d=json.loads(Path(path).read_text(encoding='utf-8'))
+            valid={i for i,e in enumerate(d['entries']) if Path(e['path']).is_absolute() and Path(e['path']).suffix.lower() in PHOTOS|VIDEOS and e['kind'] in ('Foto','Video') and unchanged(e)}
+            d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
+            self.data=d;self.loaded=False;self.marked.clear();self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
         except Exception as e:messagebox.showerror('Suchstand',str(e))
     def fill(self):
         self.tree.delete(*self.tree.get_children());self.current=None
@@ -220,7 +248,7 @@ class App(tk.Tk):
         total=sum(self.data['entries'][i]['size'] for i in self.marked) if self.data else 0
         n=len(self.marked)
         self.summary.configure(text=f'{n} markiert | {size(total)} mögliche Freigabe. Eine Bestätigung für alle.')
-        self.deletebutton.configure(text=f'{n} markierte Datei(en) in Papierkorb',state='normal' if n and not self.busy and not getattr(self,'loaded',False) else 'disabled')
+        self.deletebutton.configure(text=f'{n} löschen → Papierkorb',state='normal' if n and not self.busy and not getattr(self,'loaded',False) else 'disabled')
         enabled=self.current is not None and not self.busy and not getattr(self,'loaded',False)
         for i,k in enumerate(('a','b')):
             self.markvars[i].set(bool(self.current and self.current[k] in self.marked))
@@ -272,6 +300,10 @@ def main():
                 a.geometry('800x500');a.update()
                 for widget in [a.deletebutton,*a.markbuttons,*a.renamebuttons]:
                     assert widget.winfo_ismapped() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside window'
+                a.zoom(-1);a.zoom(1);a.update()
+                assert a.canvas.yview()[1]-a.canvas.yview()[0]<1
+                a.canvas.yview_moveto(1);a.update();assert a.canvas.yview()[1]>.99
+                a.canvas.yview_moveto(0);a.update()
                 row=a.tree.get_children()[0]; a.tree.see(row);a.update()
                 x,y,w,h=a.tree.bbox(row,'mark_a');a.tree.event_generate('<Button-1>',x=x+w//2,y=y+h//2);a.update()
                 assert len(a.marked)==1 and a.tree.set(row,'mark_a')=='☑'
@@ -323,7 +355,8 @@ def main():
                 messagebox.askyesno=lambda *args,**kw: confirmations.append(args) or True
                 messagebox.showinfo=lambda *args,**kw:None
                 messagebox.showerror=lambda *args,**kw:errors.append(args)
-                a.data=scan([d],threading.Event());a.fill();a.update()
+                saved=Path(d)/'Suchstand.json';saved.write_text(json.dumps(scan([d],threading.Event())),encoding='utf-8')
+                a.load(saved);a.update();assert not a.loaded and len(a.tree.get_children())==3
                 for iid in a.tree.get_children():
                     p=a.data['pairs'][int(iid)]
                     for i,k in enumerate(('a','b')):
