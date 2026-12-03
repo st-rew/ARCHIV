@@ -10,3 +10,6 @@ Datei A oder B direkt in der Vorschau umbenennen, ohne Löschmarkierungen zu ver
 
 ## V1.2
 Löschkästchen direkt in jeder Trefferzeile (A/B), zusätzliche echte Häkchen oberhalb der Vorschau, roter Sammel-Papierkorb-Button immer oben, kompakte Vorschau, erste Trefferzeile automatisch ausgewählt. Externen Player-Button entfernt. Markierungen bleiben bei fehlgeschlagenen Papierkorboperationen für noch vorhandene Dateien erhalten. Gespeicherte Ergebnisse sind weiterhin nur zur Ansicht; vor Änderungen neu suchen.
+
+## V1.3
+Feste Löschleiste, horizontal und vertikal scrollbar, Strg +/- oder Zoomtasten. Suchstand.json kann ohne erneute Analyse geladen werden, sofern Dateien unverändert sind. Die Austausch-EXE wird mit den vorhandenen Bibliotheken der V1.1 und V1.2 getestet.

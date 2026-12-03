@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: windows-latest
@@ -30,4 +31,31 @@ jobs:
         with:
           name: MediaDuplicateFinder-Windows-x64
           path: dist/START/
+          if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: MediaDuplicateFinder-Windows-x64
+          run-id: 47168356422
+          github-token: ${{ github.token }}
+          path: patch-test-v11
+      - uses: actions/download-artifact@v4
+        with:
+          name: MediaDuplicateFinder-Windows-x64
+          run-id: 47220591395
+          github-token: ${{ github.token }}
+          path: patch-test-v12
+      - shell: pwsh
+        run: |
+          foreach ($dir in @('patch-test-v11','patch-test-v12')) {
+            Copy-Item dist/START/START.exe "$dir/START.exe" -Force
+            foreach ($arg in @('--smoke-test','--recycle-smoke-test')) {
+              $p = Start-Process -FilePath "$dir/START.exe" -ArgumentList $arg -Wait -PassThru
+              if ($p.ExitCode -ne 0) { throw "Patch incompatible with $dir ($arg)" }
+            }
+          }
+          Write-Host "Replacement executable passed against both V1.1 and V1.2 libraries"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaDuplicateFinder-V1.3-Nur-START
+          path: dist/START/START.exe
           if-no-files-found: error
