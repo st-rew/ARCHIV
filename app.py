@@ -1,10 +1,10 @@
 import os, sys, json, queue, threading, time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps
 import cv2
-from engine import scan, Cancelled, deletion_plan
+from engine import scan, Cancelled, deletion_plan, rename_media
 from recycle import recycle
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
@@ -86,7 +86,9 @@ class App(tk.Tk):
         self.detail=ttk.Label(self,text='Treffer anklicken, um beide Dateien zu prüfen.',padding=6); self.detail.pack(fill='x')
         previews=ttk.Frame(self); previews.pack(fill='both',expand=True)
         self.pv=[Preview(previews),Preview(previews)]
-        for p in self.pv: p.pack(side='left',fill='both',expand=True)
+        for i,p in enumerate(self.pv):
+            p.pack(side='left',fill='both',expand=True)
+            ttk.Button(p,text=f'Datei {"AB"[i]} umbenennen',command=lambda k=i:self.rename(k)).pack(pady=4)
         buttons=ttk.Frame(self,padding=6); buttons.pack(fill='x')
         self.markbuttons=[]
         for n in ('A','B'):
@@ -167,6 +169,29 @@ class App(tk.Tk):
         if i in self.marked:self.marked.remove(i)
         else:self.marked.add(i)
         self.update_summary()
+    def rename(self,k,new_stem=None):
+        if self.busy or self.current is None or not self.data:return
+        if getattr(self,'loaded',False):
+            messagebox.showwarning('Suchstand','Bitte vor dem Umbenennen erneut suchen.');return
+        idx=self.current[('a','b')[k]]
+        entry=self.data['entries'][idx]
+        old=Path(entry['path'])
+        if new_stem is None:
+            hint='\nDiese Datei ist derzeit zum Löschen markiert. Die Markierung bleibt bestehen.' if idx in self.marked else ''
+            new_stem=simpledialog.askstring('Datei umbenennen',f'Neuer Name ohne Dateiendung ({old.suffix} bleibt erhalten):{hint}',initialvalue=old.stem,parent=self)
+        if new_stem is None:return
+        iid=self.tree.selection()[0] if self.tree.selection() else None
+        for p in self.pv:p.clear()
+        try:
+            new_path=rename_media(entry,new_stem)
+            self.status.configure(text=f'Umbenannt: {Path(new_path).name}. Löschmarkierungen unverändert.')
+            self.save()
+        except (ValueError,OSError) as e:
+            messagebox.showerror('Umbenennen',str(e),parent=self)
+        finally:
+            self.fill()
+            if iid and self.tree.exists(iid):
+                self.tree.selection_set(iid);self.tree.focus(iid);self.select()
     def clear_marks(self):
         self.marked.clear();self.update_summary()
     def update_summary(self):
@@ -211,6 +236,13 @@ def main():
                 a.mark(1); assert len(a.marked)==1
                 a.mark(0); assert len(a.marked)==2
                 a.clear_marks(); assert not a.marked
+                a.rename(0,'Neu benannt'); assert not a.marked
+                renamed=Path(a.data['entries'][a.current['a']]['path'])
+                assert renamed.name=='Neu benannt.png' and renamed.exists()
+                assert len(a.tree.get_children())==1
+                a.mark(0); a.rename(0,'Noch ein Name'); assert len(a.marked)==1
+                assert Path(a.data['entries'][a.current['a']]['path']).name=='Noch ein Name.png'
+                a.clear_marks()
             finally:
                 for p in a.pv:p.clear()
                 a.destroy()

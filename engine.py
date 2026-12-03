@@ -183,3 +183,25 @@ def deletion_plan(data,marked):
         if not valid: raise ValueError(f'Kein ausreichend vollständiger verbleibender Treffer: {e["path"]}')
         plan.append(e['path'])
     return plan
+
+def rename_media(entry, new_stem):
+    """Rename in place, keeping the extension. Never replace an existing file."""
+    import re
+    old=Path(entry['path'])
+    if not isinstance(new_stem,str) or not new_stem or new_stem!=new_stem.strip() or new_stem.endswith('.'):
+        raise ValueError('Bitte einen gültigen Dateinamen ohne führende oder nachgestellte Leerzeichen/Punkte eingeben.')
+    if any(ord(c)<32 or c in '<>:"/\\|?*' for c in new_stem):
+        raise ValueError('Der Name enthält unter Windows unzulässige Zeichen.')
+    if re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)',new_stem.split('.')[0].rstrip(' ')):
+        raise ValueError('Dieser Dateiname ist unter Windows reserviert.')
+    if not unchanged(entry):
+        raise ValueError('Die Datei wurde verändert oder ist nicht mehr verfügbar. Bitte erneut suchen.')
+    target=old.with_name(new_stem+old.suffix)
+    if str(target)==str(old): return str(old)
+    if os.path.lexists(target):
+        raise FileExistsError('Der Name existiert bereits. Es wird nichts überschrieben.')
+    if os.name!='nt': raise OSError('Umbenennen nur unter Windows verfügbar.')
+    # On Windows os.rename fails if the destination exists, including races.
+    os.rename(old,target)
+    entry['path']=str(target)
+    return str(target)

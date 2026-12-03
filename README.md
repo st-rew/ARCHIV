@@ -4,3 +4,6 @@ Exakte SHA-256-Treffer, ähnliche Fotos per Bildfingerabdruck, Videos per zeitli
 Nur feste lokale Laufwerke für Papierkorboperationen; keine endgültige Löschfunktion. Dateien werden vor dem Verschieben auf unveränderte Größe und Zeitstempel geprüft. Mindestens ein direkt zugeordneter Treffer muss erhalten bleiben. Exakte Treffer zusätzlich erneut gehasht.
 Suchstand wird lokal als JSON gespeichert; keine Medien hochladen. Unterstützte Formate hängen von den mitgelieferten Decodern ab. Fehlermeldungen beachten. Windows kann eine Warnung wegen fehlender Signatur anzeigen.
 Build: GitHub Actions > Windows portable > Artifacts > MediaDuplicateFinder-Windows-x64. ZIP vollständig entpacken, START.exe ausführen. 
+
+## Neu in V1.1
+Datei A oder B direkt in der Vorschau umbenennen, ohne Löschmarkierungen zu verändern. Dateiendung und Ordner bleiben erhalten; bestehende Dateien werden niemals überschrieben. Bei einer vorhandenen Löschmarkierung wird im Dialog darauf hingewiesen. Gespeicherte Suchstände müssen vor Änderungen erneut gescannt werden.

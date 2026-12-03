@@ -1,9 +1,9 @@
-import tempfile, unittest, threading, shutil
+import tempfile, unittest, threading, shutil, os
 from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image
-from engine import scan, deletion_plan, video_match, signature, Cancelled
+from engine import scan, deletion_plan, video_match, signature, Cancelled, rename_media
 class Tests(unittest.TestCase):
     def test_exact_and_resize(self):
         with tempfile.TemporaryDirectory() as d:
@@ -36,6 +36,26 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(matches),1,r)
             m=matches[0];self.assertAlmostEqual(max(m['offset_a'],m['offset_b']),5,delta=.5)
             self.assertGreaterEqual(m['score'],85)
+    @unittest.skipUnless(os.name=='nt','Windows rename semantics')
+    def test_rename_safely(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d); (p/'a').mkdir(); (p/'b').mkdir()
+            first=p/'a'/'Bild 1.jpg'; other=p/'b'/'Bild 1.jpg'
+            Image.new('RGB',(16,16),(10,20,30)).save(first);shutil.copyfile(first,other)
+            collision=p/'a'/'Vorhanden.jpg';collision.write_bytes(b'untouched')
+            result=scan([d],threading.Event(),visual=False)
+            entry=next(e for e in result['entries'] if e['path']==str(first))
+            data=first.read_bytes()
+            for invalid in ('','..','CON','a/b','a\\b','x:bad','trail.',' N'):
+                with self.assertRaises(ValueError):rename_media(entry,invalid)
+            with self.assertRaises(FileExistsError):rename_media(entry,'Vorhanden')
+            self.assertEqual(collision.read_bytes(),b'untouched')
+            new=Path(rename_media(entry,'Bild 2'))
+            self.assertFalse(first.exists()); self.assertTrue(other.exists())
+            self.assertEqual(new.read_bytes(),data)
+            self.assertEqual(entry['path'],str(new))
+            self.assertEqual(new.suffix,'.jpg')
+            self.assertEqual(other.read_bytes(),data)
     def test_cancel(self):
         stop=threading.Event();stop.set()
         with self.assertRaises(Cancelled):scan(['.'],stop)
