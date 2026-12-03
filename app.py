@@ -229,6 +229,7 @@ def main():
             Image.new('RGB',(100,80),(100,140,200)).save(first); shutil.copyfile(first,other)
             a=App()
             try:
+                a.save=lambda:None  # Do not write synthetic test results into the distributed folder.
                 a.data=scan([d],threading.Event()); a.fill(); a.update()
                 assert len(a.tree.get_children())==1
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
