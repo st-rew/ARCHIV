@@ -198,6 +198,48 @@ class App(tk.Tk):
         finally:self.marked.clear();self.fill();self.save()
 def main():
     if '--smoke-test' in sys.argv:
-        a=App();a.update();a.destroy();return
+        import tempfile, shutil
+        with tempfile.TemporaryDirectory() as d:
+            first=Path(d)/'Original.png'; other=Path(d)/'Kopie.png'
+            Image.new('RGB',(100,80),(100,140,200)).save(first); shutil.copyfile(first,other)
+            a=App()
+            try:
+                a.data=scan([d],threading.Event()); a.fill(); a.update()
+                assert len(a.tree.get_children())==1
+                a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
+                assert all(p.photo is not None for p in a.pv)
+                a.mark(1); assert len(a.marked)==1
+                a.mark(0); assert len(a.marked)==2
+                a.clear_marks(); assert not a.marked
+            finally:
+                for p in a.pv:p.clear()
+                a.destroy()
+        return
+    if '--recycle-smoke-test' in sys.argv:
+        import tempfile, shutil, uuid
+        import pythoncom
+        from win32com.client import Dispatch
+        token='MDF-CI-'+uuid.uuid4().hex
+        with tempfile.TemporaryDirectory() as d:
+            first=Path(d)/'survivor.png'; other=Path(d)/(token+'.png')
+            Image.new('RGB',(100,80),(30,70,120)).save(first);shutil.copyfile(first,other)
+            data=scan([d],threading.Event(),visual=False)
+            selected={i for i,e in enumerate(data['entries']) if e['path']==str(other)}
+            assert len(selected)==1
+            plan=deletion_plan(data,selected)
+            assert plan==[str(other)]
+            pythoncom.CoInitialize()
+            try:
+                shellapp=Dispatch('Shell.Application')
+                assert shellapp.NameSpace(10) is not None,'Recycle bin shell namespace unavailable'
+                recycle(plan)
+                assert first.exists() and not other.exists(),'Unexpected file state'
+                for _ in range(25):
+                    items=shellapp.NameSpace(10).Items()
+                    if any(token in str(item.Name) for item in items):break
+                    time.sleep(.2)
+                else: raise AssertionError('Test file not found in actual Windows Recycle Bin')
+            finally:pythoncom.CoUninitialize()
+        return
     App().mainloop()
 if __name__=='__main__':main()

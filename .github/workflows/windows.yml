@@ -17,12 +17,15 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest -v test_engine
       - run: python app.py --smoke-test
-      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name START --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon app.py
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name START --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon --hidden-import win32com.client app.py
       - shell: pwsh
         run: |
           Copy-Item README.md dist/START/Anleitung.txt
           $p = Start-Process -FilePath "dist/START/START.exe" -ArgumentList "--smoke-test" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Portable smoke test failed: $($p.ExitCode)" }
+          $p = Start-Process -FilePath "dist/START/START.exe" -ArgumentList "--recycle-smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Recycle bin smoke test failed: $($p.ExitCode)" }
+          Write-Host "Packaged GUI and actual Windows Recycle Bin tests passed"
       - uses: actions/upload-artifact@v4
         with:
           name: MediaDuplicateFinder-Windows-x64
