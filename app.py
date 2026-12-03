@@ -19,7 +19,6 @@ class Preview(ttk.Frame):
         self.pos=tk.DoubleVar(); self.slider=ttk.Scale(self,variable=self.pos,from_=0,to=1,command=self.seek); self.slider.pack(fill='x')
         bar=ttk.Frame(self); bar.pack(fill='x')
         ttk.Button(bar,text='▶ / Pause (stumm)',command=self.toggle).pack(side='left')
-        ttk.Button(bar,text='Extern öffnen',command=self.external).pack(side='left')
         self.note=ttk.Label(self); self.note.pack(fill='x')
     def clear(self):
         self.playing=False
@@ -39,7 +38,7 @@ class Preview(ttk.Frame):
                 self.slider.configure(to=max(1,e['duration'])); self.pos.set(offset); self.seek(offset)
         except Exception as err: self.image.configure(text=f'Vorschau nicht möglich: {err}')
     def draw(self,im):
-        im.thumbnail((400,240)); self.photo=ImageTk.PhotoImage(im); self.image.configure(image=self.photo,text='')
+        im.thumbnail((300,155)); self.photo=ImageTk.PhotoImage(im); self.image.configure(image=self.photo,text='')
     def frame(self):
         if self.cap is None: return False
         ok,fr=self.cap.read()
@@ -65,38 +64,44 @@ class Preview(ttk.Frame):
             except OSError as err: messagebox.showerror('Öffnen',str(err))
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title('MediaDuplicateFinder – Vorschauversion'); self.geometry('1200x850'); self.minsize(940,690)
+        super().__init__(); self.title('MediaDuplicateFinder V1.2'); self.geometry('1050x690'); self.minsize(760,480)
         self.roots=[]; self.data=None; self.marked=set(); self.current=None; self.busy=False; self.q=queue.Queue(); self.stop=threading.Event(); self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         top=ttk.Frame(self,padding=10); top.pack(fill='x')
         ttk.Label(top,text='Foto- und Video-Duplikate',font=('Segoe UI',18,'bold')).pack(anchor='w')
-        self.folders=tk.Listbox(top,height=3,selectmode='extended'); self.folders.pack(fill='x',pady=4)
+        self.folders=tk.Listbox(top,height=2,selectmode='extended'); self.folders.pack(fill='x',pady=4)
         bar=ttk.Frame(top); bar.pack(fill='x')
         for label,cmd in [('Ordner hinzufügen',self.add),('Ordner entfernen',self.remove),('Suche starten',self.start),('Abbrechen',self.cancel),('Suchstand laden',self.load)]:
             ttk.Button(bar,text=label,command=cmd).pack(side='left',padx=2)
-        ttk.Checkbutton(bar,text='Ähnliche Inhalte und Videoausschnitte',variable=self.visual).pack(side='left',padx=8)
+        ttk.Checkbutton(top,text='Ähnliche Inhalte und Videoausschnitte',variable=self.visual).pack(anchor='w')
         self.status=ttk.Label(top,text='Bereit. Keine Datei wird automatisch gelöscht.'); self.status.pack(anchor='w',pady=4)
         self.progress=ttk.Progressbar(top,mode='indeterminate'); self.progress.pack(fill='x')
+        # Always-visible controls come BEFORE the expanding results and previews.
+        actions=ttk.Frame(self,padding=(10,2)); actions.pack(fill='x')
+        self.deletebutton=tk.Button(actions,text='0 markierte Dateien in Papierkorb',command=self.delete,bg='#a52020',fg='white',activebackground='#7c1717',activeforeground='white',disabledforeground='#dedede',font=('Segoe UI',11,'bold'),padx=9,pady=4)
+        self.deletebutton.pack(side='left',padx=(0,8))
+        ttk.Button(actions,text='Markierte ansehen',command=self.review).pack(side='left',padx=2)
+        ttk.Button(actions,text='Auswahl leeren',command=self.clear_marks).pack(side='left',padx=2)
+        self.summary=ttk.Label(self,padding=(10,3)); self.summary.pack(fill='x')
+        pairbar=ttk.Frame(self,padding=(10,2)); pairbar.pack(fill='x')
+        self.markvars=[tk.BooleanVar(),tk.BooleanVar()]
+        self.markbuttons=[]; self.renamebuttons=[]
+        for i,k in enumerate(('A','B')):
+            b=ttk.Checkbutton(pairbar,text=f'Datei {k} löschen',variable=self.markvars[i],command=lambda j=i:self.mark(j))
+            b.pack(side='left',padx=(0,5));self.markbuttons.append(b)
+            r=ttk.Button(pairbar,text=f'{k} umbenennen',command=lambda j=i:self.rename(j));r.pack(side='left',padx=(0,12));self.renamebuttons.append(r)
+        ttk.Label(self,text='Klick in „Löschen A/B“ setzt oder entfernt das Häkchen. Klick auf den Dateinamen zeigt die Vorschau.',padding=(10,2)).pack(fill='x')
         result=ttk.Frame(self,padding=(10,0)); result.pack(fill='both',expand=True)
-        self.tree=ttk.Treeview(result,columns=('kind','left','right','score','marked'),show='headings',height=9,selectmode='browse')
-        for c,title,w in [('kind','Trefferart',145),('left','Datei A',260),('right','Datei B',260),('score','Bildtreffer',90),('marked','Markiert',85)]:
-            self.tree.heading(c,text=title); self.tree.column(c,width=w,stretch=c in ('left','right'))
+        self.tree=ttk.Treeview(result,columns=('mark_a','left','mark_b','right','kind','score'),show='headings',height=5,selectmode='browse')
+        for c,title,w in [('mark_a','Löschen A',82),('left','Datei A',180),('mark_b','Löschen B',82),('right','Datei B',180),('kind','Trefferart',125),('score','Bildtreffer',75)]:
+            self.tree.heading(c,text=title); self.tree.column(c,width=w,minwidth=w if c not in ('left','right') else 95,stretch=c in ('left','right'),anchor='center' if c in ('mark_a','mark_b','score') else 'w')
         scroll=ttk.Scrollbar(result,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewSelect>>',self.select)
+        scroll.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewSelect>>',self.select); self.tree.bind('<Button-1>',self.tree_click)
         self.detail=ttk.Label(self,text='Treffer anklicken, um beide Dateien zu prüfen.',padding=6); self.detail.pack(fill='x')
         previews=ttk.Frame(self); previews.pack(fill='both',expand=True)
         self.pv=[Preview(previews),Preview(previews)]
-        for i,p in enumerate(self.pv):
-            p.pack(side='left',fill='both',expand=True)
-            ttk.Button(p,text=f'Datei {"AB"[i]} umbenennen',command=lambda k=i:self.rename(k)).pack(pady=4)
-        buttons=ttk.Frame(self,padding=6); buttons.pack(fill='x')
-        self.markbuttons=[]
-        for n in ('A','B'):
-            i=len(self.markbuttons); b=ttk.Button(buttons,text=f'{n} markieren / abwählen',command=lambda k=i:self.mark(k)); b.pack(side='left',padx=4); self.markbuttons.append(b)
-        ttk.Button(buttons,text='Markierte ansehen',command=self.review).pack(side='left',padx=4)
-        ttk.Button(buttons,text='Auswahl leeren',command=self.clear_marks).pack(side='left',padx=4)
-        ttk.Button(buttons,text='Markierte → Papierkorb',command=self.delete).pack(side='right',padx=4)
-        self.summary=ttk.Label(self,padding=8); self.summary.pack(fill='x'); self.update_summary()
+        for p in self.pv:p.pack(side='left',fill='both',expand=True)
+        self.update_summary()
         self.after(100,self.poll)
     def on_close(self):
         if self.busy:
@@ -149,22 +154,39 @@ class App(tk.Tk):
         except Exception as e:messagebox.showerror('Suchstand',str(e))
     def fill(self):
         self.tree.delete(*self.tree.get_children());self.current=None
+        self.detail.configure(text='Treffer anklicken, um beide Dateien zu prüfen.')
         for p in self.pv:p.clear()
         if self.data:
             for k,p in enumerate(self.data['pairs']):
                 a,b=(self.data['entries'][p[x]] for x in ('a','b'))
                 if not os.path.exists(a['path']) or not os.path.exists(b['path']):continue
-                self.tree.insert('', 'end',iid=str(k),values=(p['kind'],Path(a['path']).name,Path(b['path']).name,'–' if p['score'] is None else str(p['score'])+' %',''))
+                self.tree.insert('', 'end',iid=str(k),values=('☐',Path(a['path']).name,'☐',Path(b['path']).name,p['kind'],'–' if p['score'] is None else str(p['score'])+' %'))
         self.update_summary()
+        rows=self.tree.get_children()
+        if rows:
+            self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.select()
+    def tree_click(self,event):
+        if self.busy or self.tree.identify_region(event.x,event.y)!='cell':return
+        iid=self.tree.identify_row(event.y); col=self.tree.identify_column(event.x)
+        if iid and col in ('#1','#3'):
+            self.tree.selection_set(iid);self.tree.focus(iid);self.select();self.mark(0 if col=='#1' else 1)
+            return 'break'
     def select(self,event=None):
         sel=self.tree.selection()
-        if not sel or not self.data:return
-        self.current=self.data['pairs'][int(sel[0])]
+        if not sel or not self.data:
+            self.current=None;self.update_summary();return
+        candidate=self.data['pairs'][int(sel[0])]
+        if self.current is candidate and all(pv.entry is not None for pv in self.pv):
+            self.update_summary();return
+        self.current=candidate
         p=self.current
         for pv,k in zip(self.pv,('a','b')):pv.show(self.data['entries'][p[k]],p['offset_'+k])
         self.detail.configure(text=f'{p["kind"]} | Start A {stamp(p["offset_a"])} / B {stamp(p["offset_b"])} | Vergleichsfenster {stamp(p["span"])}. Ähnliche Treffer immer selbst prüfen.')
+        self.update_summary()
     def mark(self,k):
         if self.busy or self.current is None:return
+        if getattr(self,'loaded',False):
+            messagebox.showwarning('Suchstand','Gespeicherte Treffer sind nur zur Ansicht. Bitte erneut suchen.');self.update_summary();return
         i=self.current[('a','b')[k]]
         if i in self.marked:self.marked.remove(i)
         else:self.marked.add(i)
@@ -196,11 +218,18 @@ class App(tk.Tk):
         self.marked.clear();self.update_summary()
     def update_summary(self):
         total=sum(self.data['entries'][i]['size'] for i in self.marked) if self.data else 0
-        self.summary.configure(text=f'{len(self.marked)} markiert | {size(total)} mögliche Freigabe. Papierkorb erst nach Bestätigung.')
+        n=len(self.marked)
+        self.summary.configure(text=f'{n} markiert | {size(total)} mögliche Freigabe. Eine Bestätigung für alle.')
+        self.deletebutton.configure(text=f'{n} markierte Datei(en) in Papierkorb',state='normal' if n and not self.busy and not getattr(self,'loaded',False) else 'disabled')
+        enabled=self.current is not None and not self.busy and not getattr(self,'loaded',False)
+        for i,k in enumerate(('a','b')):
+            self.markvars[i].set(bool(self.current and self.current[k] in self.marked))
+            self.markbuttons[i].configure(state='normal' if enabled else 'disabled')
+            self.renamebuttons[i].configure(state='normal' if enabled else 'disabled')
         if self.data:
             for iid in self.tree.get_children():
                 p=self.data['pairs'][int(iid)]
-                self.tree.set(iid,'marked',', '.join(k.upper() for k in ('a','b') if p[k] in self.marked))
+                for k in ('a','b'):self.tree.set(iid,'mark_'+k,'☑' if p[k] in self.marked else '☐')
     def review(self):
         if not self.marked:return
         win=tk.Toplevel(self);win.title('Markierte Dateien');win.geometry('850x400')
@@ -220,7 +249,9 @@ class App(tk.Tk):
             paths=deletion_plan(self.data,self.marked);recycle(paths)
             messagebox.showinfo('Papierkorb',f'{len(paths)} Dateien verschoben.')
         except Exception as e:messagebox.showerror('Papierkorb',str(e))
-        finally:self.marked.clear();self.fill();self.save()
+        finally:
+            self.marked={i for i in self.marked if os.path.exists(self.data['entries'][i]['path'])}
+            self.fill();self.save()
 def main():
     if '--smoke-test' in sys.argv:
         import tempfile, shutil
@@ -234,9 +265,17 @@ def main():
                 assert len(a.tree.get_children())==1
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
                 assert all(p.photo is not None for p in a.pv)
-                a.mark(1); assert len(a.marked)==1
-                a.mark(0); assert len(a.marked)==2
+                a.markbuttons[1].invoke(); assert len(a.marked)==1
+                assert a.tree.set(a.tree.get_children()[0],'mark_b')=='☑'
+                a.markbuttons[0].invoke(); assert len(a.marked)==2
                 a.clear_marks(); assert not a.marked
+                a.geometry('800x500');a.update()
+                for widget in [a.deletebutton,*a.markbuttons,*a.renamebuttons]:
+                    assert widget.winfo_ismapped() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside window'
+                row=a.tree.get_children()[0]; a.tree.see(row);a.update()
+                x,y,w,h=a.tree.bbox(row,'mark_a');a.tree.event_generate('<Button-1>',x=x+w//2,y=y+h//2);a.update()
+                assert len(a.marked)==1 and a.tree.set(row,'mark_a')=='☑'
+                a.clear_marks()
                 a.rename(0,'Neu benannt'); assert not a.marked
                 renamed=Path(a.data['entries'][a.current['a']]['path'])
                 assert renamed.name=='Neu benannt.png' and renamed.exists()
@@ -273,6 +312,32 @@ def main():
                     time.sleep(.2)
                 else: raise AssertionError('Test file not found in actual Windows Recycle Bin')
             finally:pythoncom.CoUninitialize()
+        # Exercise the actual visible delete button, not only the backend.
+        with tempfile.TemporaryDirectory() as d:
+            first=Path(d)/'Original.png'; other=Path(d)/(token+'-GUI.png'); third=Path(d)/(token+'-GUI2.png')
+            Image.new('RGB',(100,80),(30,70,120)).save(first);shutil.copyfile(first,other);shutil.copyfile(first,third)
+            a=App(); a.save=lambda:None
+            original_ask,original_info,original_error=messagebox.askyesno,messagebox.showinfo,messagebox.showerror
+            errors=[];confirmations=[]
+            try:
+                messagebox.askyesno=lambda *args,**kw: confirmations.append(args) or True
+                messagebox.showinfo=lambda *args,**kw:None
+                messagebox.showerror=lambda *args,**kw:errors.append(args)
+                a.data=scan([d],threading.Event());a.fill();a.update()
+                for iid in a.tree.get_children():
+                    p=a.data['pairs'][int(iid)]
+                    for i,k in enumerate(('a','b')):
+                        if Path(a.data['entries'][p[k]]['path']) in (other,third) and p[k] not in a.marked:
+                            a.tree.selection_set(iid);a.select();a.markbuttons[i].invoke()
+                assert len(a.marked)==2
+                a.deletebutton.invoke();a.update()
+                assert not errors,errors
+                assert len(confirmations)==1 and first.exists() and not other.exists() and not third.exists()
+                assert not a.marked and not a.tree.get_children()
+            finally:
+                messagebox.askyesno,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
+                for p in a.pv:p.clear()
+                a.destroy()
         return
     App().mainloop()
 if __name__=='__main__':main()

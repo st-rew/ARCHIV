@@ -7,3 +7,6 @@ Build: GitHub Actions > Windows portable > Artifacts > MediaDuplicateFinder-Wind
 
 ## Neu in V1.1
 Datei A oder B direkt in der Vorschau umbenennen, ohne Löschmarkierungen zu verändern. Dateiendung und Ordner bleiben erhalten; bestehende Dateien werden niemals überschrieben. Bei einer vorhandenen Löschmarkierung wird im Dialog darauf hingewiesen. Gespeicherte Suchstände müssen vor Änderungen erneut gescannt werden.
+
+## V1.2
+Löschkästchen direkt in jeder Trefferzeile (A/B), zusätzliche echte Häkchen oberhalb der Vorschau, roter Sammel-Papierkorb-Button immer oben, kompakte Vorschau, erste Trefferzeile automatisch ausgewählt. Externen Player-Button entfernt. Markierungen bleiben bei fehlgeschlagenen Papierkorboperationen für noch vorhandene Dateien erhalten. Gespeicherte Ergebnisse sind weiterhin nur zur Ansicht; vor Änderungen neu suchen.
