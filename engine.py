@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 from video_fast import sample_video, match_video, visual_scan
+from photo_match import fingerprint
 
 PHOTOS={'.jpg','.jpeg','.png','.bmp','.webp','.tif','.tiff','.gif'}
 VIDEOS={'.mp4','.mov','.avi','.mkv','.wmv','.m4v','.webm','.mpg','.mpeg','.mts','.m2ts','.3gp'}
@@ -32,11 +33,7 @@ def signature(rgb):
 def close(a,b,threshold=8):
     return (a[0]^b[0]).bit_count()<=threshold and sum(abs(x-y) for x,y in zip(a[1],b[1]))/27<=24
 def photo(path):
-    with Image.open(path) as im:
-        im=ImageOps.exif_transpose(im).convert('RGB')
-        w,h=im.size
-        im.thumbnail((512,512))
-        return signature(np.asarray(im)),w,h
+    return fingerprint(path,signature)
 def video(path,stop):
     return sample_video(path,stop,signature,check)
 def video_match(a,b,stop):
@@ -90,27 +87,44 @@ def unchanged(e):
         s=os.lstat(e['path'])
         return stat.S_ISREG(s.st_mode) and not getattr(s,'st_file_attributes',0)&0x400 and s.st_size==e['size'] and s.st_mtime_ns==e['mtime']
     except OSError: return False
-def deletion_plan(data,marked):
+class DeletionBlocked(ValueError):
+    def __init__(self,issues):
+        self.issues=issues
+        super().__init__('\n'.join(reason for _,reason in issues))
+
+def deletion_plan(data,marked,verify_hashes=True):
     # Every selected path must have at least one directly matched, unselected, unchanged partner.
     # No trust in saved result alone: exact hashes are rechecked prior to recycle.
     entries=data['entries']; partners=defaultdict(list)
     for p in data['pairs']:
         partners[p['a']].append((p['b'],p['kind']))
         partners[p['b']].append((p['a'],p['kind']))
-    plan=[]
+    plan=[];issues=[];verified={};valid_files={}
+    def is_valid(i):
+        if i not in valid_files:valid_files[i]=unchanged(entries[i])
+        return valid_files[i]
+    def sha(i):
+        if i not in verified:verified[i]=digest(entries[i]['path'],threading.Event())
+        return verified[i]
     for i in sorted(marked):
         e=entries[i]
-        if not unchanged(e): raise ValueError(f'Datei verändert oder nicht verfügbar: {e["path"]}')
-        candidates=[(j,k) for j,k in partners[i] if j not in marked and unchanged(entries[j])]
-        if not candidates: raise ValueError(f'Kein unveränderter, unmarkierter direkter Treffer für: {e["path"]}')
-        # A visual partner cannot justify deletion of a longer clip if shorter partner lacks its contents.
-        valid=[]
+        if not is_valid(i):
+            issues.append((i,'Datei verändert oder nicht verfügbar'));continue
+        candidates=[(j,k) for j,k in partners[i] if j not in marked and is_valid(j)]
+        if not candidates:
+            issues.append((i,'Kein unveränderter, unmarkierter direkter Treffer'));continue
+        valid=False
         for j,k in candidates:
             if k=='Exakt':
-                if digest(e['path'],threading.Event())==digest(entries[j]['path'],threading.Event()): valid.append(j)
-            elif e['kind']=='Foto' or entries[j]['duration']+1.0>=e['duration']: valid.append(j)
-        if not valid: raise ValueError(f'Kein ausreichend vollständiger verbleibender Treffer: {e["path"]}')
+                try:
+                    if not verify_hashes or sha(i)==sha(j):valid=True;break
+                except OSError:continue
+            elif e['kind']=='Foto' or entries[j]['duration']+1.0>=e['duration']:
+                valid=True;break
+        if not valid:
+            issues.append((i,'Kein ausreichend vollständiger oder bestätigter verbleibender Treffer'));continue
         plan.append(e['path'])
+    if issues:raise DeletionBlocked(issues)
     return plan
 
 def rename_media(entry, new_stem):

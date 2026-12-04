@@ -1,12 +1,15 @@
 """Grouped media list: one physical file, one row and one checkbox."""
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, font as tkfont
 from grouping import make_groups,compare,FileChecks
+
+EXACT_KINDS={'Exakt','Identischer Bildinhalt'}
+COLORS=[('#cce8ff','#edf6ff'),('#d7edce','#f1f8ed'),('#ffe2bc','#fff5e8'),('#e5d6fa','#f6f0ff'),('#c4ede7','#eaf9f7'),('#f5d2dc','#fff1f4'),('#f3e7ae','#fcf8df'),('#d4ddea','#f1f5fa')]
 
 class SelectionMixin:
     def setup_selection(self, actions):
-        self.groups=[];self.edges={};self.rows={}
+        self.groups=[];self.edges={};self.rows={};self.blocked=set();self.group_numbers={}
         self.rendered = set()
         self.checks = FileChecks()
         self.filtervar = tk.StringVar(value="Alle Gruppen")
@@ -29,7 +32,7 @@ class SelectionMixin:
             btn.grid(row=n//4, column=n%4, sticky='ew', padx=1, pady=1)
             bulk.columnconfigure(n%4, weight=1)
             self.bulkbuttons.append(btn)
-        self.filterbox=ttk.Combobox(bulk,textvariable=self.filtervar,values=('Alle Gruppen','Mit exakten Treffern','Mit ähnlichen Treffern'),state='readonly',width=22)
+        self.filterbox=ttk.Combobox(bulk,textvariable=self.filtervar,values=('Alle Gruppen','Mit exakten Treffern','Mit ähnlichen Treffern','Blockierte Gruppen'),state='readonly',width=22)
         self.filterbox.grid(row=2,column=0,columnspan=2,sticky='ew',padx=1,pady=1)
         self.filterbox.bind('<<ComboboxSelected>>',self.apply_filter)
         self.inspectbutton=ttk.Button(bulk,text='Groß vergleichen',command=self.inspect)
@@ -74,22 +77,25 @@ class SelectionMixin:
             if self.tree.exists(iid):self.tree.delete(iid)
         self.current=None;self.anchor=None;self.row_anchor=None
         self.groups,self.edges=make_groups(self.data)
-        self.rows={};self.rendered=set()
-        for pv in self.pv:pv.clear()
+        self.rows={};self.rendered=set();self.group_numbers={}
+        self.strip.clear()
         if self.data:
             entries=self.data['entries']
             for n,g in enumerate(self.groups,1):
                 ids=g['members'];a=ids[0]
+                for i in ids:self.group_numbers[i]=n
                 for i in ids:
                     iid=str(i);e=entries[i];role='A' if i==a else 'B'
                     self.rows[iid]=(g,role)
                     p=compare(a,i,self.edges) if i!=a else None
-                    kind=('Exakt' if g['kinds']=={'Exakt'} else 'Ähnlich / gemischt') if p is None else p['kind']
+                    kind=('Exakt / Bildinhalt' if g['kinds']<=EXACT_KINDS else 'Ähnlich / gemischt') if p is None else p['kind']
                     detail=f'{e["w"]} × {e["h"]}' if e['w'] and e['h'] else '–'
                     if e['kind']=='Video':detail+=f' | {int(e["duration"])//60:02d}:{int(e["duration"])%60:02d}'
-                    self.tree.insert('','end',iid=iid,values=('☐',f'{n} · {role} ({len(ids)})',Path(e['path']).name,kind,f'{e["size"]/1048576:.2f} MB',detail,e['path']),tags=('anchor' if i==a else ('even' if n%2==0 else 'odd'),))
-        self.tree.tag_configure('anchor',background='#dce7f2')
-        self.tree.tag_configure('even',background='#f0f0f0')
+                    self.tree.insert('','end',iid=iid,values=('☐',f'{n} · {role} ({len(ids)})',Path(e['path']).name,kind,f'{e["size"]/1048576:.2f} MB',detail,e['path']),tags=(f'g{(n-1)%len(COLORS)}_keep',))
+        for n,(keep,marked) in enumerate(COLORS):
+            self.tree.tag_configure(f'g{n}_keep',background=keep,foreground='#142331')
+            self.tree.tag_configure(f'g{n}_marked',background=marked,foreground='#142331')
+        self.blocked.intersection_update(int(r) for r in self.rows)
         self.checks.cells.intersection_update(int(r) for r in self.rows)
         self.apply_filter()
         self.update_summary(force=True)
@@ -99,7 +105,7 @@ class SelectionMixin:
         choice=self.filtervar.get()
         for iid,(g,_) in self.rows.items():
             kinds=g['kinds']
-            visible=choice=='Alle Gruppen' or (choice=='Mit exakten Treffern' and 'Exakt' in kinds) or (choice=='Mit ähnlichen Treffern' and bool(kinds-{'Exakt'}))
+            visible=choice=='Alle Gruppen' or (choice=='Mit exakten Treffern' and bool(kinds&EXACT_KINDS)) or (choice=='Mit ähnlichen Treffern' and bool(kinds-EXACT_KINDS)) or (choice=='Blockierte Gruppen' and bool(set(g['members'])&self.blocked))
             if visible:self.tree.move(iid,'','end')
             else:self.tree.detach(iid)
         self.anchor=None;self.row_anchor=None
@@ -112,7 +118,7 @@ class SelectionMixin:
         if self.busy or self.tree.identify_region(event.x,event.y)!='cell':return
         iid=self.tree.identify_row(event.y);col=self.tree.identify_column(event.x)
         if iid not in self.rows:return
-        if col=='#1':
+        if col=='#1' and self.hit_checkbox(iid,event.x,event.y):
             self.toggle_cell(iid,bool(event.state&1));return 'break'
         rows=self.tree.get_children()
         if event.state&1 and self.row_anchor in rows:
@@ -124,6 +130,17 @@ class SelectionMixin:
         else:self.tree.selection_set(iid);self.row_anchor=iid
         self.tree.focus(iid);self.tree.focus_set();self.select()
         return 'break'
+
+    def hit_checkbox(self,iid,x,y):
+        rect=self.tree.bbox(iid,'mark')
+        if not rect:return False
+        bx,by,w,h=rect
+        font=ttk.Style(self).lookup('Treeview','font') or 'TkDefaultFont'
+        f=tkfont.Font(root=self,font=font)
+        # Match the centered glyph, not the surrounding cell.
+        halfw=max(f.measure('☐'),f.measure('☑'))/2
+        halfh=min(h/2,f.metrics('linespace')/2)
+        return abs(x-(bx+w/2))<=halfw+1 and abs(y-(by+h/2))<=halfh
 
     def toggle_cell(self,iid,span=False):
         if self.busy or iid not in self.rows:return
@@ -154,23 +171,68 @@ class SelectionMixin:
         candidate=compare(a,b,self.edges)
         if candidate!=self.current:
             self.current=candidate
-            self.detail.configure(text=f'{len(ids)} Dateien in Gruppe | {candidate["kind"]} | A: größte / längste Datei')
+            self.detail.configure(text=f'{len(ids)} Dateien | {candidate["kind"]} | Kräftiger Farbton = nicht markiert')
             self.schedule_preview()
         self.update_summary()
 
+    def group_for_current(self):
+        if not self.current:return None
+        return self.rows.get(str(self.current['a']),(None,None))[0]
+
+    def group_offsets(self,g):
+        a=g['members'][0]
+        offsets={a:self.current['offset_a'] if self.current else 0}
+        for i in g['members'][1:]:offsets[i]=compare(a,i,self.edges)['offset_b']
+        return offsets
+
+    def select_file(self,i):
+        r=str(i)
+        if r not in self.tree.get_children():return
+        self.tree.selection_set(r);self.tree.focus(r);self.tree.see(r);self.select()
+
     def schedule_preview(self):
         if self.preview_job is not None:
-            self.after_cancel(self.preview_job); self.preview_job=None
-        for pv in self.pv:pv.clear()
+            self.after_cancel(self.preview_job);self.preview_job=None
         if self.current and self.showpreview.get() and self.winfo_height()>=440:
-            self.preview_job=self.after(200,self.render_preview)
+            self.preview_job=self.after(100,self.render_preview)
+        else:self.strip.clear()
 
     def render_preview(self):
         self.preview_job=None
         if self.busy or not self.current or not self.showpreview.get() or self.winfo_height()<440:return
-        for pv,k in zip(self.pv,('a','b')):
-            pv.show(self.data['entries'][self.current[k]],self.current['offset_'+k])
+        g=self.group_for_current()
+        if g:self.strip.set_group(self.data['entries'],g['members'],self.group_offsets(g),self.current['b'])
 
+    def jump_to_blocked(self,i):
+        if str(i) not in self.rows:return
+        self.filtervar.set('Blockierte Gruppen');self.apply_filter()
+        self.select_file(i)
+
+    def show_blockers(self,issues):
+        self.blocked={i for i,_ in issues}
+        win=tk.Toplevel(self);win.title('Löschschutz – blockierte Gruppen');win.geometry('850x380');win.minsize(420,260);win.transient(self)
+        win.columnconfigure(0,weight=1);win.rowconfigure(1,weight=1)
+        nums={self.group_numbers.get(i) for i,_ in issues};nums.discard(None)
+        ttk.Label(win,text=f'{len(nums)} Gruppen, {len(issues)} Dateien blockiert. Nichts wurde verschoben. Häkchen unverändert.',padding=6,wraplength=550).grid(row=0,column=0,columnspan=2,sticky='ew')
+        box=tk.Listbox(win,exportselection=False);sy=ttk.Scrollbar(win,orient='vertical',command=box.yview);sx=ttk.Scrollbar(win,orient='horizontal',command=box.xview)
+        box.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+        box.grid(row=1,column=0,sticky='nsew',padx=(6,0));sy.grid(row=1,column=1,sticky='ns');sx.grid(row=2,column=0,sticky='ew')
+        for i,reason in issues:
+            box.insert('end',f'Gruppe {self.group_numbers.get(i,"–")} | {reason} | {self.data["entries"][i]["path"]}')
+        def jump(event=None):
+            if box.curselection():
+                i=issues[box.curselection()[0]][0]
+                win.destroy();self.jump_to_blocked(i)
+        def all_groups():
+            win.destroy();self.filtervar.set('Blockierte Gruppen');self.apply_filter()
+        bar=ttk.Frame(win,padding=6);bar.grid(row=3,column=0,columnspan=2,sticky='ew')
+        ttk.Button(bar,text='Zur gewählten Gruppe',command=jump).pack(side='left',padx=3)
+        ttk.Button(bar,text='Alle blockierten Gruppen anzeigen',command=all_groups).pack(side='left',padx=3)
+        ttk.Button(bar,text='Schließen',command=win.destroy).pack(side='right')
+        box.bind('<Double-Button-1>',jump)
+        if issues:box.selection_set(0)
+        win.grab_set()
+        return win
 
     def mark(self,k):
         if self.busy or self.current is None:return
@@ -198,7 +260,10 @@ class SelectionMixin:
         self.inspectbutton.configure(state='normal' if enabled else 'disabled')
         changed={int(r) for r in self.rows} if force else self.rendered.symmetric_difference(self.marked)
         for i in changed:
-            if str(i) in self.rows:self.tree.set(str(i),'mark','☑' if i in self.marked else '☐')
+            if str(i) in self.rows:
+                self.tree.set(str(i),'mark','☑' if i in self.marked else '☐')
+                n=(self.group_numbers[i]-1)%len(COLORS)
+                self.tree.item(str(i),tags=(f'g{n}_'+('marked' if i in self.marked else 'keep'),))
         self.rendered=set(self.marked)
 
     def review(self):

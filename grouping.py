@@ -3,7 +3,7 @@ from collections import defaultdict
 import os
 
 def priority(e,i):
-    return (e.get('duration',0) if e['kind']=='Video' else 0,e['size'],e.get('w',0)*e.get('h',0),-i)
+    return (e.get('duration',0) if e['kind']=='Video' else 0,e.get('w',0)*e.get('h',0),e['size'],-i)
 
 def make_groups(data, exists=os.path.exists):
     if not data:return [],{}
@@ -28,7 +28,7 @@ def make_groups(data, exists=os.path.exists):
         members.sort(key=lambda i:priority(entries[i],i),reverse=True)
         kinds={edges[tuple(sorted((a,b)))]['kind'] for a in members for b in adj[a] if a<b}
         groups.append(dict(members=members,kinds=kinds))
-    groups.sort(key=lambda g:(-entries[g['members'][0]]['size'],g['members'][0]))
+    groups.sort(key=lambda g:(-entries[g['members'][0]].get('w',0)*entries[g['members'][0]].get('h',0),g['members'][0]))
     return groups,edges
 
 def compare(a,b,edges):

@@ -7,9 +7,11 @@ os.environ.setdefault('OPENCV_FFMPEG_THREADS','1')
 import cv2
 cv2.setNumThreads(1)
 from selection import SelectionMixin
-from engine import scan, Cancelled, deletion_plan, rename_media, unchanged, PHOTOS, VIDEOS
+from engine import scan, Cancelled, deletion_plan, DeletionBlocked, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
 from inspection import show_comparison, reveal_file, bind_tree_inspection
+from group_preview import Gallery,show_group
+from grouping import compare
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
 STATE=BASE/'Suchstand.json'
@@ -49,7 +51,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V2.0');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V2.1');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -93,12 +95,8 @@ class App(SelectionMixin,tk.Tk):
         self.tree.grid(row=0,column=0,sticky='nsew');self.vscroll.grid(row=0,column=1,sticky='ns');self.hscroll.grid(row=1,column=0,sticky='ew')
         self.tree.bind('<<TreeviewSelect>>',self.select);self.tree.bind('<Button-1>',self.tree_click)
         self.detail=ttk.Label(self,text='Eine Datei je Zeile. A ist die Vergleichsreferenz; B anklicken zum Vergleich.',padding=(6,2));self.detail.grid(row=5,column=0,sticky='ew')
-        self.previews=ttk.Frame(self,height=88);self.previews.grid(row=6,column=0,sticky='ew');self.previews.grid_propagate(False);self.previews.columnconfigure((0,1),weight=1);self.previews.rowconfigure(0,weight=1)
-        self.pv=[Preview(self.previews),Preview(self.previews)]
-        for i,p in enumerate(self.pv):
-            p.grid(row=0,column=i,sticky='nsew')
-            p.image.bind('<Double-Button-1>',lambda e:self.inspect())
-            p.title.bind('<Double-Button-1>',lambda e:self.inspect())
+        self.previews=ttk.Frame(self,height=118);self.previews.grid(row=6,column=0,sticky='ew');self.previews.grid_propagate(False);self.previews.columnconfigure(0,weight=1);self.previews.rowconfigure(0,weight=1)
+        self.strip=Gallery(self.previews,True,self.select_file,lambda i:self.inspect());self.strip.grid(row=0,column=0,sticky='nsew')
         bind_tree_inspection(self.tree,self.tree_click,self.inspect)
         self.bind('<Configure>',self.resize)
         for key,d in [('<Control-minus>',-1),('<Control-plus>',1),('<Control-KP_Subtract>',-1),('<Control-KP_Add>',1)]:
@@ -135,9 +133,17 @@ class App(SelectionMixin,tk.Tk):
     def reveal_path(self,p):
         try:reveal_file(p)
         except OSError as e:messagebox.showerror('Datei im Explorer zeigen',str(e),parent=self)
-    def inspect(self):
+    def inspect_pair(self):
         if self.busy or self.current is None:return
         win=show_comparison(self,self.data['entries'],self.current,self.reveal_path)
+        win.transient(self);win.grab_set();win.focus_set()
+        return win
+    def inspect(self):
+        if self.busy or self.current is None:return
+        g=self.group_for_current()
+        if not g:return
+        ids=g['members'];a=ids[0]
+        win=show_group(self,self.data['entries'],ids,self.group_offsets(g),self.current['b'],lambda i:compare(a,i if i!=a else ids[1],self.edges),self.reveal_path)
         win.transient(self);win.grab_set();win.focus_set()
         return win
     def delete_single(self,k):
@@ -153,7 +159,7 @@ class App(SelectionMixin,tk.Tk):
     def on_close(self):
         if self.busy:
             self.stop.set(); return
-        for p in self.pv: p.clear()
+        self.strip.clear()
         self.destroy()
     def add(self):
         if self.busy:return
@@ -165,7 +171,7 @@ class App(SelectionMixin,tk.Tk):
         self.foldertext.configure(text=f'{len(self.roots)} Ordner')
     def start(self):
         if self.busy or not self.roots:return
-        self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.checks.clear(); self.fill()
+        self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.checks.clear(); self.blocked.clear(); self.filtervar.set('Alle Gruppen'); self.fill()
         roots=list(self.roots); visual=self.visual.get()
         def work():
             try:self.q.put(('done',scan(roots,self.stop,lambda s:self.q.put(('status',s)),visual,cache_path=BASE/'Analysecache')))
@@ -199,8 +205,8 @@ class App(SelectionMixin,tk.Tk):
         try:
             d=json.loads(Path(path).read_text(encoding='utf-8'))
             valid={i for i,e in enumerate(d['entries']) if Path(e['path']).is_absolute() and Path(e['path']).suffix.lower() in PHOTOS|VIDEOS and e['kind'] in ('Foto','Video') and unchanged(e)}
-            d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
-            self.data=d;self.loaded=False;self.checks.clear();self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
+            d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Identischer Bildinhalt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
+            self.data=d;self.loaded=False;self.checks.clear();self.blocked.clear();self.filtervar.set('Alle Gruppen');self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
         except Exception as e:messagebox.showerror('Suchstand',str(e))
     def rename(self,k,new_stem=None):
         if self.busy or self.current is None or not self.data:return
@@ -214,7 +220,7 @@ class App(SelectionMixin,tk.Tk):
             new_stem=simpledialog.askstring('Datei umbenennen',f'Neuer Name ohne Dateiendung ({old.suffix} bleibt erhalten):{hint}',initialvalue=old.stem,parent=self)
         if new_stem is None:return
         iid=self.tree.selection()[0] if self.tree.selection() else None
-        for p in self.pv:p.clear()
+        self.strip.clear()
         try:
             new_path=rename_media(entry,new_stem)
             self.status.configure(text=f'Umbenannt: {Path(new_path).name}. Löschmarkierungen unverändert.')
@@ -256,13 +262,20 @@ class App(SelectionMixin,tk.Tk):
         note=f'\nDavon {hidden} außerhalb des aktuellen Filters.' if hidden else ''
         entries=self.data['entries']
         selected_paths=[entries[i]['path'] for i in sorted(selection)]
+        try:
+            deletion_plan(self.data,selection,verify_hashes=False)
+        except DeletionBlocked as e:
+            self.show_blockers(e.issues);return
         if not self.confirm_delete(selected_paths,note):return
         try:
             paths=deletion_plan(self.data,selection)
+        except DeletionBlocked as e:
+            self.show_blockers(e.issues);return
         except Exception as e:
             messagebox.showerror('Nichts verschoben',str(e)+'\nDeine Häkchen bleiben unverändert.')
             return
-        for p in self.pv:p.clear()
+        self.blocked.clear()
+        self.strip.clear()
         try:
             recycle(paths)
             messagebox.showinfo('Papierkorb',f'{len(paths)} Dateien verschoben.')
@@ -283,8 +296,9 @@ def main():
                 a.data=scan([d],threading.Event()); a.fill(); a.update()
                 assert len(a.tree.get_children())==2
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
-                a.render_preview();assert all(p.photo is not None for p in a.pv)
-                win=a.inspect();a.update();assert all(p.source is not None and p.photo is not None for p in win.panes)
+                a.render_preview();a.update();assert len(a.strip.ids)==2
+                groupwin=a.inspect();a.update();assert len(groupwin.gallery.ids)==2;groupwin.destroy();a.update()
+                win=a.inspect_pair();a.update();assert all(p.source is not None and p.photo is not None for p in win.panes)
                 win.panes[0].set_fit(False);assert win.panes[0].photo.width()==100
                 win.destroy();a.update()
                 seen=[];actual=a.reveal_path;a.reveal_path=seen.append
@@ -306,7 +320,8 @@ def main():
                 assert a.tree.winfo_height()>50 and not a.previews.winfo_ismapped()
                 a.geometry('800x500');a.update()
                 row=a.tree.get_children()[0]; a.tree.see(row);a.update()
-                x,y,w,h=a.tree.bbox(row,'mark');a.tree.event_generate('<Button-1>',x=x+w//2,y=y+h//2);a.update()
+                x,y,w,h=a.tree.bbox(row,'mark');a.tree.event_generate('<Button-1>',x=x+2,y=y+h//2);a.update();assert not a.marked
+                a.tree.event_generate('<Button-1>',x=x+w//2,y=y+h//2);a.update()
                 assert len(a.marked)==1 and a.tree.set(row,'mark')=='☑'
                 a.clear_marks()
                 a.rename(0,'Neu benannt'); assert not a.marked
@@ -326,7 +341,7 @@ def main():
                     a.geometry('640x420+20+20');a.update();time.sleep(.2)
                     ImageGrab.grab(window=hwnd).save('UI-Windows-640x420.png')
             finally:
-                for p in a.pv:p.clear()
+                a.strip.clear()
                 a.destroy()
         selection_smoke()
         return
@@ -378,7 +393,7 @@ def main():
                 assert not a.marked and not a.tree.get_children()
             finally:
                 a.confirm_delete,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
-                for p in a.pv:p.clear()
+                a.strip.clear()
                 a.destroy()
         bulk_recycle_smoke()
         return
@@ -442,6 +457,7 @@ def selection_smoke():
             a.fill();a.update();assert len(a.groups)==1 and len(a.tree.get_children())==5
             assert a.current['a']==0 and not a.marked
             a.bulkbuttons[5].invoke();assert a.marked==set(ids)-{0}
+            assert a.tree.item('0','tags')[0].endswith('_keep') and a.tree.item(str(ids[1]),'tags')[0].endswith('_marked')
             click(str(ids[2]));assert a.marked==set(ids)-{0,ids[2]}
             click('0');assert a.marked==set(ids)-{ids[2]}
             assert a.tree.set(str(ids[2]),'mark')=='☐'
@@ -500,13 +516,16 @@ def confirmation_smoke(a):
     a.after(100,lambda:close_modal(True));assert a.confirm_delete(paths,'')
     # A safety conflict does not change marks or remove any file.
     a.bulk('a');a.bulk('b')
-    before=set(a.checks.cells);confirm,error=a.confirm_delete,messagebox.showerror
+    before=set(a.checks.cells);confirm,error,block=a.confirm_delete,messagebox.showerror,a.show_blockers
     errors=[]
     try:
         a.confirm_delete=lambda *args:True
+        a.show_blockers=lambda issues:errors.extend(issues)
         messagebox.showerror=lambda *args,**kw:errors.append(args)
-        a.delete();assert errors and a.checks.cells==before and all(os.path.exists(p) for p in paths)
+        a.delete();assert len(errors)==2 and a.checks.cells==before and all(os.path.exists(p) for p in paths)
+        win=block(errors);a.update();assert len(a.blocked)==2;win.destroy();a.jump_to_blocked(errors[0][0]);a.update();assert a.filtervar.get()=='Blockierte Gruppen'
+        a.filtervar.set('Alle Gruppen');a.apply_filter()
     finally:
-        a.confirm_delete=confirm;messagebox.showerror=error;a.clear_marks()
+        a.confirm_delete=confirm;messagebox.showerror=error;a.show_blockers=block;a.clear_marks()
 
 if __name__=='__main__':main()

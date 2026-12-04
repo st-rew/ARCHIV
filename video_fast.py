@@ -3,6 +3,7 @@ import math
 from collections import Counter
 import cv2
 import numpy as np
+from photo_match import PreparedPhoto, PhotoIndex
 
 
 def sample_video(path, stop, signature, check):
@@ -135,13 +136,14 @@ def visual_scan(entries, exact, hashes, pairs, stop, progress, check, photo, vid
         key = os.path.normcase(os.path.abspath(e['path']))
         meta = [key, e['size'], e['mtime'], e['kind'], content_hash]
         dest = cache / (hashlib.sha256(os.fsencode(key)).hexdigest()+'.json') if cache is not None else None
+        version=2 if e['kind']=='Foto' else 1
         if dest is not None:
             try:
                 saved = json.loads(dest.read_text(encoding='utf-8'))
-                if saved['version']==1 and saved['meta']==meta:
+                if saved['version']==version and saved['meta']==meta:
                     sig,w,h,dur = saved['payload']
                     if e['kind']=='Video': PreparedVideo(sig)
-                    elif len(sig)!=2 or len(sig[1])!=27: raise ValueError('Ungültiger Fingerabdruck')
+                    else: PreparedPhoto(sig)
                     return sig,w,h,dur
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 pass
@@ -154,7 +156,7 @@ def visual_scan(entries, exact, hashes, pairs, stop, progress, check, photo, vid
         if dest is not None:
             tmp = dest.with_suffix('.tmp')
             try:
-                tmp.write_text(json.dumps(dict(version=1,meta=meta,payload=[sig,w,h,dur]),separators=(',',':')),encoding='utf-8')
+                tmp.write_text(json.dumps(dict(version=version,meta=meta,payload=[sig,w,h,dur]),separators=(',',':')),encoding='utf-8')
                 tmp.replace(dest)
             except OSError:
                 pass
@@ -173,7 +175,7 @@ def visual_scan(entries, exact, hashes, pairs, stop, progress, check, photo, vid
             ids=[i for i in ids if unchanged is None or unchanged(entries[i])]
             if not ids: continue
             for i in ids: entries[i].update(w=w,h=h,duration=dur)
-            sigs.append((ids,e['kind'],PreparedVideo(sig) if e['kind']=='Video' else sig))
+            sigs.append((ids,e['kind'],PreparedVideo(sig) if e['kind']=='Video' else PreparedPhoto(sig)))
             del sig
         except Exception as err:
             check(stop)
@@ -181,15 +183,16 @@ def visual_scan(entries, exact, hashes, pairs, stop, progress, check, photo, vid
     by_kind = {'Foto':[], 'Video':[]}
     for item in sigs: by_kind[item[1]].append(item)
     for kind, items in by_kind.items():
+        index=PhotoIndex(items) if kind=='Foto' and items else None
         for i,(aa,_,sa) in enumerate(items):
             check(stop)
             progress(f'{kind}: Inhalte vergleichen {i+1}/{len(items)}')
-            for j in range(i+1,len(items)):
+            hits=index.matches(i,stop,check) if index is not None else None
+            for j in (hits if hits is not None else range(i+1,len(items))):
                 check(stop)
                 bb,_,sb=items[j]
                 if kind=='Foto':
-                    if not close(sa,sb): continue
-                    label='Ähnliches Foto'; score=None; x=y=span=0
+                    label,score=hits[j]; x=y=span=0
                 else:
                     m=match(sa,sb,stop)
                     if not m: continue
