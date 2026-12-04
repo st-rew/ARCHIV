@@ -4,6 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
+from video_fast import sample_video, match_video, visual_scan
 
 PHOTOS={'.jpg','.jpeg','.png','.bmp','.webp','.tif','.tiff','.gif'}
 VIDEOS={'.mp4','.mov','.avi','.mkv','.wmv','.m4v','.webm','.mpg','.mpeg','.mts','.m2ts','.3gp'}
@@ -37,61 +38,10 @@ def photo(path):
         im.thumbnail((512,512))
         return signature(np.asarray(im)),w,h
 def video(path,stop):
-    cap=cv2.VideoCapture(path)
-    try:
-        if not cap.isOpened(): raise ValueError('Video nicht lesbar')
-        fps=cap.get(cv2.CAP_PROP_FPS)
-        n=cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        if not math.isfinite(fps) or fps<=0 or not math.isfinite(n) or n<=0: raise ValueError('Keine gültige Laufzeit')
-        duration=n/fps
-        w=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); h=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        sig=[]
-        # Half-second samples, preserve time alignment even if decoding fails.
-        for i in range(math.ceil(duration*2)):
-            check(stop)
-            cap.set(cv2.CAP_PROP_POS_MSEC,i*500)
-            ok,frame=cap.read()
-            if ok: sig.append(signature(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)))
-            else: sig.append(None)
-        if not any(x is not None for x in sig): raise ValueError('Keine Videobilder lesbar')
-        return sig,w,h,duration
-    finally: cap.release()
+    return sample_video(path,stop,signature,check)
 def video_match(a,b,stop):
-    # Compare ordered sequences over the entire shorter clip. Half-second offset grid.
-    if len(a)>len(b):
-        r=video_match(b,a,stop)
-        return None if r is None else (r[1],r[0],r[2],r[3])
-    if len(a)<8 or not b: return None
-    # Seed with distinctive, spaced frames; candidate offsets then verify all samples.
-    seeds=[i for i in sorted(set(int(k*(len(a)-1)/8) for k in range(9))) if a[i] is not None]
-    if len(seeds)<5: return None
-    votes=Counter()
-    for i in seeds:
-        check(stop)
-        for j,s in enumerate(b):
-            if s is not None and close(a[i],s,10):
-                delta=j-i
-                if -2<=delta<=len(b)-len(a)+2: votes[delta]+=1
-    best=None
-    for delta,votes_n in votes.most_common(30):
-        check(stop)
-        if votes_n<4: break
-        good=[]
-        for i,s in enumerate(a):
-            if i%1024==0: check(stop)
-            j=i+delta
-            if s is not None and 0<=j<len(b) and b[j] is not None and close(s,b[j],10):
-                good.append(i)
-        ratio=len(good)/len(a)
-        # Reject static scenes, title cards and very short evidence.
-        unique=[]
-        for i in good:
-            if all(not close(a[i],s,5) for s in unique): unique.append(a[i])
-            if len(unique)>=4: break
-        if ratio>=.85 and len(unique)>=4 and (best is None or ratio>best[2]):
-            best=(max(0,-delta)*.5,max(0,delta)*.5,ratio,min(len(a),len(b))*.5)
-    return best
-def scan(roots,stop,progress=lambda s:None,visual=True):
+    return match_video(a,b,stop,check,close)
+def scan(roots,stop,progress=lambda s:None,visual=True,cache_path=None):
     entries=[]; errors=[]; seen=set(); inode=set()
     for root in roots:
         check(stop)
@@ -116,7 +66,7 @@ def scan(roots,stop,progress=lambda s:None,visual=True):
                     entries.append(dict(path=p,size=st.st_size,mtime=st.st_mtime_ns,kind='Foto' if ext in PHOTOS else 'Video',w=0,h=0,duration=0))
                 except OSError as e: errors.append(str(e))
     progress(f'{len(entries)} Medien gefunden; exakte Prüfung...')
-    groups=defaultdict(list); pairs=[]; exact=set()
+    groups=defaultdict(list); pairs=[]; exact=set(); all_hashes={}
     for i,e in enumerate(entries): groups[e['size']].append(i)
     for ids in groups.values():
         if len(ids)<2: continue
@@ -125,36 +75,15 @@ def scan(roots,stop,progress=lambda s:None,visual=True):
             check(stop)
             try:
                 h=digest(entries[i]['path'],stop)
+                if not unchanged(entries[i]): raise OSError('Datei während der Prüfung verändert')
+                all_hashes[i]=h
                 for j in hashes[h]:
                     pairs.append(dict(a=j,b=i,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0))
                     exact.add((j,i))
                 hashes[h].append(i)
             except OSError as e: errors.append(str(e))
     if visual:
-        sigs={}
-        for i,e in enumerate(entries):
-            check(stop); progress(f'Inhalt analysieren: {i+1}/{len(entries)} – {Path(e["path"]).name}')
-            try:
-                if e['kind']=='Foto': s,w,h=photo(e['path']); dur=0
-                else: s,w,h,dur=video(e['path'],stop)
-                e.update(w=w,h=h,duration=dur); sigs[i]=s
-            except Cancelled: raise
-            except Exception as err: errors.append(f'{e["path"]}: {err}')
-        for i,a in enumerate(entries):
-            check(stop); progress(f'Inhalte vergleichen: {i+1}/{len(entries)}')
-            if i not in sigs: continue
-            for j in range(i+1,len(entries)):
-                check(stop)
-                b=entries[j]
-                if (i,j) in exact or a['kind']!=b['kind'] or j not in sigs: continue
-                if a['kind']=='Foto':
-                    if close(sigs[i],sigs[j]):
-                        pairs.append(dict(a=i,b=j,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0))
-                else:
-                    m=video_match(sigs[i],sigs[j],stop)
-                    if m:
-                        x,y,ratio,span=m
-                        pairs.append(dict(a=i,b=j,kind='Video-Teilinhalte' if abs(a['duration']-b['duration'])>1.5 else 'Ähnliches Video',score=round(ratio*100),offset_a=x,offset_b=y,span=span))
+        errors.extend(visual_scan(entries,exact,all_hashes,pairs,stop,progress,check,photo,video,video_match,close,cache_path,unchanged))
     return dict(entries=entries,pairs=pairs,errors=errors)
 def unchanged(e):
     try:

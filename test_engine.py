@@ -56,6 +56,33 @@ class Tests(unittest.TestCase):
             self.assertEqual(entry['path'],str(new))
             self.assertEqual(new.suffix,'.jpg')
             self.assertEqual(other.read_bytes(),data)
+    def test_video_cache_and_exact_reuse(self):
+        import engine
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);rng=np.random.default_rng(59)
+            for i in range(3):
+                path=p/f'original{i}.avi'
+                out=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'MJPG'),4,(80,60))
+                self.assertTrue(out.isOpened())
+                for j in range(40):
+                    out.write(cv2.resize(rng.integers(0,256,(10,10,3),dtype=np.uint8),(80,60),interpolation=cv2.INTER_NEAREST))
+                out.release()
+                shutil.copyfile(path,p/f'copy{i}.avi')
+            with patch.object(engine,'video',wraps=engine.video) as decode:
+                a=scan([d],threading.Event(),cache_path=p/'cache')
+                self.assertEqual(len(a['entries']),6)
+                self.assertEqual(sum(x['kind']=='Exakt' for x in a['pairs']),3)
+                self.assertEqual(decode.call_count,3)
+                b=scan([d],threading.Event(),cache_path=p/'cache')
+                self.assertEqual(decode.call_count,3)
+                self.assertEqual(a['pairs'],b['pairs'])
+                files=list((p/'cache').glob('*.json'))
+                self.assertEqual(len(files),3)
+                files[0].write_text('invalid',encoding='utf-8')
+                c=scan([d],threading.Event(),cache_path=p/'cache')
+                self.assertEqual(decode.call_count,4)
+                self.assertEqual(a['pairs'],c['pairs'])
     def test_cancel(self):
         stop=threading.Event();stop.set()
         with self.assertRaises(Cancelled):scan(['.'],stop)

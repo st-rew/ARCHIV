@@ -48,7 +48,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V1.5');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V1.6');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -150,7 +150,7 @@ class App(SelectionMixin,tk.Tk):
         self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.marked.clear(); self.fill()
         roots=list(self.roots); visual=self.visual.get()
         def work():
-            try:self.q.put(('done',scan(roots,self.stop,lambda s:self.q.put(('status',s)),visual)))
+            try:self.q.put(('done',scan(roots,self.stop,lambda s:self.q.put(('status',s)),visual,cache_path=BASE/'Analysecache')))
             except Cancelled:self.q.put(('cancel','Suche abgebrochen'))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=work,daemon=True).start()
