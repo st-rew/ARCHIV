@@ -35,6 +35,6 @@ jobs:
           Write-Host "V1.4 replacement passed: 1000 file UI, 388 row selection, 388 file batch recycle, original retention"
       - uses: actions/upload-artifact@v4
         with:
-          name: MediaDuplicateFinder-V1.6-Nur-START
+          name: MediaDuplicateFinder-V1.7-Nur-START
           path: dist/START/START.exe
           if-no-files-found: error

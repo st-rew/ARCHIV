@@ -1,4 +1,4 @@
-"""A/B display and selection. File IDs, not row numbers, are the deletion identity."""
+"""A/B comparisons with explicit, side-specific selection and safe bulk marking."""
 from collections import defaultdict
 from pathlib import Path
 import os
@@ -6,10 +6,15 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def priority(e,i):
+    # Full video duration is more important than compression/byte count.
+    return (e.get('duration',0) if e['kind']=='Video' else 0,e['size'],e.get('w',0)*e.get('h',0),-i)
+
+
 def display_pairs(data, exists=os.path.exists):
     """Compress exact cliques to a star of verified *direct* edges.
 
-    Other comparisons remain visible. Exact copies use A; the reference uses B.
+    Other comparisons remain visible. A is the preferred (larger/full-length) file.
     No inferred similarity is added, and all files in a live direct match remain visible.
     """
     if not data:
@@ -20,6 +25,7 @@ def display_pairs(data, exists=os.path.exists):
     other = {}
     def oriented(p, a, b):
         q = dict(p)
+        if priority(entries[a],a)<priority(entries[b],b): a,b=b,a
         if p['a'] != a:
             q['offset_a'], q['offset_b'] = p['offset_b'], p['offset_a']
         q['a'], q['b'] = a, b
@@ -32,14 +38,11 @@ def display_pairs(data, exists=os.path.exists):
             exact[a][b] = (str(n), p)
             exact[b][a] = (str(n), p)
         else:
-            # Keep the more complete video on B. Photo order stays unchanged.
-            if entries[a]['kind'] == 'Video' and entries[a]['duration'] > entries[b]['duration']:
-                a, b = b, a
             other[str(n)] = oriented(p, a, b)
     out = {}
     remaining = set(exact)
     # Each star uses only actual direct edges. A missing edge is never inferred.
-    for anchor in sorted(exact):
+    for anchor in sorted(exact,key=lambda i:priority(entries[i],i),reverse=True):
         if anchor not in remaining:
             continue
         neighbors = sorted(remaining.intersection(exact[anchor]))
@@ -56,14 +59,17 @@ def display_pairs(data, exists=os.path.exists):
         j = min(exact[i]); iid, p = exact[i][j]
         out[iid] = oriented(p, i, j)
     out.update(other)
-    return out
+    return dict(sorted(out.items(),key=lambda item:(item[1]['kind']!='Exakt',-entries[item[1]['a']]['size'],int(item[0]))))
 
 
 class SelectionMixin:
     def setup_selection(self, actions):
         self.visible_pairs = {}
         self.cells = defaultdict(list)
-        self.rendered = set()
+        self.rendered = {}
+        self.origins = {}
+        self.bulk_note = ""
+        self.filtervar = tk.StringVar(value="Alle Treffer")
         self.anchor = None
         self.row_anchor = None
         self.preview_job = None
@@ -83,6 +89,10 @@ class SelectionMixin:
             btn.grid(row=n//4, column=n%4, sticky='ew', padx=1, pady=1)
             bulk.columnconfigure(n%4, weight=1)
             self.bulkbuttons.append(btn)
+        self.filterbox=ttk.Combobox(bulk,textvariable=self.filtervar,values=('Alle Treffer','Nur exakt','Nur ähnlich / Ausschnitte'),state='readonly',width=22)
+        self.filterbox.grid(row=2,column=0,columnspan=2,sticky='ew',padx=1,pady=1)
+        self.filterbox.bind('<<ComboboxSelected>>',self.apply_filter)
+        ttk.Label(bulk,text='A: größer / länger').grid(row=2,column=2,columnspan=2,sticky='w',padx=4)
         self.tree.configure(selectmode='extended')
         self.tree.bind('<Control-a>', self.select_all_rows)
         self.tree.bind('<Control-A>', self.select_all_rows)
@@ -125,9 +135,12 @@ class SelectionMixin:
     def fill(self):
         if self.preview_job is not None:
             self.after_cancel(self.preview_job); self.preview_job = None
-        self.tree.delete(*self.tree.get_children()); self.current = None; self.anchor = None; self.row_anchor = None
+        # Detached (filtered) rows are still real Treeview items.
+        for iid in self.visible_pairs:
+            if self.tree.exists(iid): self.tree.delete(iid)
+        self.current = None; self.anchor = None; self.row_anchor = None
         self.visible_pairs = display_pairs(self.data)
-        self.cells = defaultdict(list); self.rendered = set()
+        self.cells = defaultdict(list); self.rendered = {}; self.bulk_note = ""
         for pv in self.pv: pv.clear()
         if self.data:
             entries = self.data['entries']
@@ -138,11 +151,60 @@ class SelectionMixin:
             self.marked.intersection_update(self.cells)
         else:
             self.marked.clear()
-        self.detail.configure(text='Häkchen anklicken; Strg/Umschalt für Zeilen. ↗ = dieselbe Datei in einer anderen Zeile.')
+        self.origins={i:c for i,c in self.origins.items() if i in self.marked and c in self.cells.get(i,())}
+        for i in self.marked:
+            self.origins.setdefault(i,self.cells[i][0])
+        self.detail.configure(text='A: größer/länger; ↗ A/B = dieselbe Datei dort bereits markiert.')
+        self.apply_filter()
         self.update_summary(force=True)
         rows = self.tree.get_children()
         if rows:
             self.tree.selection_set(rows[0]); self.tree.focus(rows[0]); self.select()
+
+    def apply_filter(self,event=None):
+        if self.busy and event is not None:return
+        choice=self.filtervar.get()
+        for iid,p in self.visible_pairs.items():
+            visible=choice=='Alle Treffer' or (choice=='Nur exakt')==(p['kind']=='Exakt')
+            if visible:self.tree.move(iid,'','end')
+            else:self.tree.detach(iid)
+        self.anchor=None;self.row_anchor=None;self.bulk_note=''
+        rows=self.tree.get_children()
+        if rows:self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.select()
+        else:self.tree.selection_remove(self.tree.selection());self.current=None;self.schedule_preview()
+        self.update_summary()
+
+    def set_cells(self, cells, on):
+        for iid,side in cells:
+            i=self.visible_pairs[iid][side]
+            if on:
+                if i not in self.marked:self.marked.add(i);self.origins[i]=(iid,side)
+            elif i in self.marked:
+                self.marked.discard(i);self.origins.pop(i,None)
+
+    def safe_bulk(self, cells):
+        # Preserve at least one directly matched, sufficiently complete file.
+        # This is a planning check only: deletion_plan still checks files/hashes.
+        partners=defaultdict(set); reverse=defaultdict(set);entries=self.data['entries']
+        for p in self.data['pairs']:
+            a,b=p['a'],p['b']
+            if a not in self.cells or b not in self.cells:continue
+            for i,j in ((a,b),(b,a)):
+                if p['kind']=='Exakt' or entries[i]['kind']=='Foto' or entries[j]['duration']+1>=entries[i]['duration']:
+                    partners[i].add(j);reverse[j].add(i)
+        candidates={}
+        for iid,side in cells:candidates.setdefault(self.visible_pairs[iid][side],(iid,side))
+        available={i:len(js-self.marked) for i,js in partners.items()}
+        skipped=0
+        for i in sorted(candidates,key=lambda i:priority(entries[i],i)):
+            if i in self.marked:
+                # Do not change any previous selection on the opposite side.
+                continue
+            if not available.get(i,0) or any(j in self.marked and available.get(j,0)<=1 for j in reverse[i]):
+                skipped+=1;continue
+            self.marked.add(i);self.origins[i]=candidates[i]
+            for j in reverse[i]:available[j]-=1
+        self.bulk_note=f'{skipped} geschützt' if skipped else ''
 
     def tree_click(self,event):
         if self.busy or self.tree.identify_region(event.x,event.y)!='cell':
@@ -171,23 +233,28 @@ class SelectionMixin:
         on=i not in self.marked
         if span and self.anchor and self.anchor[1]==side and self.anchor[0] in self.visible_pairs:
             rows=self.tree.get_children(); a,b=sorted((rows.index(self.anchor[0]),rows.index(iid)))
-            ids={self.visible_pairs[r][side] for r in rows[a:b+1]}
+            cells=[(r,side) for r in rows[a:b+1]]
             self.tree.selection_set(rows[a:b+1])
         else:
-            ids={i}; self.anchor=(iid,side)
+            cells=[(iid,side)]; self.anchor=(iid,side)
             if iid not in self.tree.selection():self.tree.selection_set(iid)
         self.tree.focus(iid); self.tree.focus_set()
-        if on:self.marked.update(ids)
-        else:self.marked.difference_update(ids)
+        self.bulk_note=''
+        self.set_cells(cells,on)
         self.select();self.update_summary()
 
     def bulk(self,side,on=True,chosen=False,replace=False):
         if self.busy:return
         rows=self.tree.selection() if chosen else self.tree.get_children()
-        ids={self.visible_pairs[r][side] for r in rows if r in self.visible_pairs}
-        if replace:self.marked.clear()
-        if on:self.marked.update(ids)
-        else:self.marked.difference_update(ids)
+        cells=[(r,side) for r in rows if r in self.visible_pairs]
+        if replace:self.marked.clear();self.origins.clear()
+        self.bulk_note=''
+        if on:self.safe_bulk(cells)
+        else:
+            # Unmark only selections originating on the requested side.
+            ids={self.visible_pairs[r][side] for r,side in cells}
+            for i in ids:
+                if self.origins.get(i,('',None))[1]==side:self.marked.discard(i);self.origins.pop(i,None)
         self.update_summary()
 
     def select(self,event=None):
@@ -199,7 +266,7 @@ class SelectionMixin:
         if candidate is not self.current:
             self.current=candidate
             if candidate:
-                self.detail.configure(text=f'{candidate["kind"]} | Start A/B {candidate["offset_a"]:.1f}/{candidate["offset_b"]:.1f} s | ↗ = gleiche Datei')
+                self.detail.configure(text=f'{candidate["kind"]} | Start A/B {candidate["offset_a"]:.1f}/{candidate["offset_b"]:.1f} s | ↗ A/B = Datei dort bereits markiert')
             self.schedule_preview()
         self.update_summary()
 
@@ -219,33 +286,43 @@ class SelectionMixin:
     def mark(self,k):
         if self.busy or self.current is None:return
         side=('a','b')[k]; i=self.current[side]
-        if i in self.marked:self.marked.remove(i)
-        else:self.marked.add(i)
-        self.update_summary()
+        iid=next((r for r,p in self.visible_pairs.items() if p is self.current),None)
+        if iid is not None:self.set_cells([(iid,side)],self.current[side] not in self.marked)
+        self.bulk_note='';self.update_summary()
 
     def clear_marks(self):
-        if not self.busy:self.marked.clear();self.update_summary()
+        if not self.busy:self.marked.clear();self.origins.clear();self.bulk_note='';self.update_summary()
 
     def update_summary(self,force=False):
         total=sum(self.data['entries'][i]['size'] for i in self.marked) if self.data else 0
         n=len(self.marked)
-        self.summary.configure(text=f'{n} Dateien markiert | {total/1048576:.2f} MB | {len(self.tree.selection())} Zeilen gewählt')
+        visible=set(self.tree.get_children())
+        hidden=sum(1 for i in self.marked if self.origins.get(i,('',None))[0] not in visible)
+        extra=(' | '+self.bulk_note) if self.bulk_note else ''
+        if hidden:extra+=f' | {hidden} außerhalb Filter'
+        self.summary.configure(text=f'{n} Dateien markiert | {total/1048576:.2f} MB | {len(visible)} Treffer'+extra)
         self.deletebutton.configure(text=f'{n} löschen → Papierkorb',state='normal' if n and not self.busy else 'disabled')
         enabled=self.current is not None and not self.busy
         for i,k in enumerate(('a','b')):
-            self.markvars[i].set(bool(self.current and self.current[k] in self.marked))
+            self.markvars[i].set(bool(self.current and self.current[k] in self.marked and self.origins.get(self.current[k])==(next((r for r,p in self.visible_pairs.items() if p is self.current),None),k)))
             for widgets in (self.markbuttons,self.renamebuttons,self.folderbuttons,self.singlebuttons):
                 widgets[i].configure(state='normal' if enabled else 'disabled')
         for btn in self.bulkbuttons:
-            btn.configure(state='normal' if self.visible_pairs and not self.busy else 'disabled')
-        # Only update cells whose underlying file changed. A repeated path has
-        # one actual checkbox and explicitly linked occurrences, not independent votes.
-        changed=set(self.cells) if force else self.rendered.symmetric_difference(self.marked)
+            btn.configure(state='normal' if visible and not self.busy else 'disabled')
+        self.filterbox.configure(state='disabled' if self.busy else 'readonly')
+        # Only the explicitly selected occurrence has a checkbox tick. Other
+        # occurrences are labelled in the file-name column, never as new ticks.
+        now={i:self.origins.get(i) for i in self.marked}
+        changed=set(self.cells) if force else {i for i in set(self.rendered)|set(now) if self.rendered.get(i)!=now.get(i)}
         for i in changed:
-            for n,(iid,side) in enumerate(self.cells.get(i,())):
-                symbol=('☑' if i in self.marked else '☐') if n==0 else ('↗ mark.' if i in self.marked else '↗ frei')
-                self.tree.set(iid,'mark_'+side,symbol)
-        self.rendered=set(self.marked)
+            for j,(iid,side) in enumerate(self.cells.get(i,())):
+                active=i in self.marked and now[i]==(iid,side)
+                self.tree.set(iid,'mark_'+side,'☑' if active else ('↗ '+now[i][1].upper() if i in self.marked else '☐'))
+                name=Path(self.data['entries'][i]['path']).name
+                if i in self.marked and not active:name='[markiert] '+name
+                elif j:name+=' [↗ gleiche Datei]'
+                self.tree.set(iid,'left' if side=='a' else 'right',name)
+        self.rendered=now
 
     def review(self):
         if self.busy or not self.marked:return
@@ -261,7 +338,7 @@ class SelectionMixin:
             ids[:]=sorted(self.marked,key=lambda i:self.data['entries'][i]['path'].casefold());box.delete(0,'end')
             for i in ids:box.insert('end',self.data['entries'][i]['path'])
         def unmark():
-            self.marked.difference_update(ids[n] for n in box.curselection());self.update_summary();refresh()
+            self.marked.difference_update(ids[n] for n in box.curselection());self.origins={i:c for i,c in self.origins.items() if i in self.marked};self.update_summary();refresh()
         box.bind('<Control-a>',lambda e:(box.selection_set(0,'end'),'break')[1])
         ttk.Button(win,text='Ausgewählte Dateien abwählen',command=unmark).pack(side='left',padx=6,pady=6)
         ttk.Button(win,text='Zurück',command=win.destroy).pack(side='right',padx=6,pady=6)

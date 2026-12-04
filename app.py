@@ -48,7 +48,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V1.6');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V1.7');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -211,7 +211,9 @@ class App(SelectionMixin,tk.Tk):
         selection=set(self.marked if selection is None else selection)
         if self.busy or not selection or not self.data:return
         if getattr(self,'loaded',False):messagebox.showwarning('Suchstand','Bitte erneut suchen.');return
-        if not messagebox.askyesno('Papierkorb',f'{len(selection)} Datei(en) in den Windows-Papierkorb verschieben?\nÄhnliche Videos können unterschiedliche Tonspuren enthalten.'):return
+        hidden=sum(1 for i in selection if i in self.origins and self.origins[i][0] not in self.tree.get_children())
+        note=f'\nDavon {hidden} außerhalb des aktuellen Filters.' if hidden else ''
+        if not messagebox.askyesno('Papierkorb',f'{len(selection)} Datei(en) in den Windows-Papierkorb verschieben?{note}\nÄhnliche Videos können unterschiedliche Tonspuren enthalten.'):return
         for p in self.pv:p.clear()
         try:
             paths=deletion_plan(self.data,selection);recycle(paths)
@@ -369,7 +371,7 @@ def selection_smoke():
             a.bulkbuttons[7].invoke();assert a.marked=={a.visible_pairs[r]['b'] for r in (rows[10],rows[20])}
             click(rows[30],'left',1);assert len(a.tree.selection())==11
             a.tree.focus_force();a.tree.event_generate('<Control-a>');a.update();assert len(a.tree.selection())==500
-            a.bulkbuttons[6].invoke();assert len(a.marked)==502
+            a.bulkbuttons[6].invoke();assert len(a.marked)==500
             a.clear_marks()
             a.geometry('640x420');a.update()
             for w in [a.deletebutton,*a.bulkbuttons,*a.markbuttons,*a.renamebuttons,*a.singlebuttons,*a.folderbuttons,a.tree,a.vscroll,a.hscroll]:
@@ -380,12 +382,27 @@ def selection_smoke():
             p=Path(d)/'Extra.png';shutil.copyfile(a.data['entries'][0]['path'],p);st=p.stat()
             a.data['entries'].append(dict(path=str(p),size=st.st_size,mtime=st.st_mtime_ns,kind='Foto',w=16,h=16,duration=0))
             for i in (0,1):a.data['pairs'].append(dict(a=i,b=1000,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0))
-            a.fill();a.update();r,s=a.tree.get_children()[:2]
-            assert a.visible_pairs[r]['b']==a.visible_pairs[s]['b']
-            assert a.tree.set(r,'mark_b')=='☐' and a.tree.set(s,'mark_b')=='↗ frei'
-            click(s,'mark_a');assert a.tree.set(r,'mark_b')=='☐' and a.tree.set(s,'mark_a')=='☑'
-            click(s,'mark_b');assert a.tree.set(r,'mark_b')=='☑' and a.tree.set(s,'mark_b')=='↗ mark.'
-            a.bulkbuttons[4].invoke();assert len(a.marked)==501 and not any(p['b'] in a.marked for p in a.visible_pairs.values())
+            a.fill();a.update()
+            r,s=[iid for iid,p in a.visible_pairs.items() if p['a']==0 and p['b'] in (1,1000)]
+            assert a.tree.set(r,'mark_a')=='☐' and a.tree.set(s,'mark_a')=='☐'
+            click(s,'mark_a');assert a.tree.set(s,'mark_a')=='☑' and a.tree.set(r,'mark_a')=='↗ A'
+            click(r,'mark_a');assert not a.marked
+            a.bulkbuttons[5].invoke();assert len(a.marked)==501 and not any(p['a'] in a.marked for p in a.visible_pairs.values())
+            assert all(a.tree.set(iid,'mark_a')=='☐' for iid in a.tree.get_children())
+            a.clear_marks()
+            # Mixed direct chain: shared path on A and B, not an exact clique.
+            a.data['pairs']=[dict(a=0,b=2,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=2,b=4,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=6,b=7,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0)]
+            for i,n in ((0,3000),(2,2000),(4,1000)):a.data['entries'][i]['size']=n
+            a.fill();a.update();assert len(a.tree.get_children())==3
+            a.bulkbuttons[5].invoke();assert a.marked=={4,7}
+            assert all(a.tree.set(iid,'mark_a')!='☑' for iid in a.tree.get_children())
+            assert '1 geschützt' in a.summary.cget('text')
+            a.clear_marks();a.bulkbuttons[0].invoke();assert all(a.tree.set(iid,'mark_b')!='☑' for iid in a.tree.get_children())
+            old=set(a.marked);a.filtervar.set('Nur exakt');a.apply_filter();a.update();assert len(a.tree.get_children())==1 and a.marked==old
+            a.filtervar.set('Nur ähnlich / Ausschnitte');a.apply_filter();a.update();assert len(a.tree.get_children())==2 and a.marked==old
+            a.filtervar.set('Alle Treffer');a.apply_filter();a.update();assert len(a.tree.get_children())==3
+            a.clear_marks()
+
         finally:a.destroy()
 
 def bulk_recycle_smoke():
@@ -399,7 +416,7 @@ def bulk_recycle_smoke():
             messagebox.showinfo=lambda *args,**kwargs:None
             messagebox.showerror=lambda *args,**kwargs:errors.append(args)
             a.showpreview.set(False);a.preview_visibility();a.data=synthetic_pairs(d,388);a.fill();a.update()
-            a.bulkbuttons[4].invoke();assert len(a.marked)==388
+            a.bulkbuttons[5].invoke();assert len(a.marked)==388
             keep=[e['path'] for i,e in enumerate(a.data['entries']) if i not in a.marked]
             remove=[a.data['entries'][i]['path'] for i in a.marked]
             a.deletebutton.invoke();a.update()
