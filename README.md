@@ -16,3 +16,6 @@ Feste Löschleiste, horizontal und vertikal scrollbar, Strg +/- oder Zoomtasten.
 
 ## V1.4
 Löschleiste und direkte Einzelaktionen oberhalb der scrollbaren Ergebnisliste. Keine eingebauten Videoplayer. Kleine optionale Vorschaubilder, automatische Ausblendung bei kleinen Fenstern. Ordner A/B öffnen Windows-Explorer. Suchstand weiterverwendbar. Die Windows-CI erfasst Bildschirmfotos der Oberfläche.
+
+## V1.5
+Alle A/B markieren oder abwählen, Nur A/B (ersetzt die bisherige Auswahl), Zeilen A/B markieren per Strg/Umschalt/Strg+A. Umschalt-Klick im Häkchenbereich markiert einen Bereich. Rechte Maustaste: gewählte Zeilen markieren/abwählen. Exakte Gruppen werden mit einer Referenz B und Kopien A dargestellt (B ist nicht zwingend das Original); ↗ zeigt eindeutig eine weitere Anzeige derselben Datei. Markierung ist an die Datei gebunden. Markierte ansehen: eindeutige vollständige Pfade, mit Scrollbalken. Die Schutzprüfung vor Löschung bleibt erhalten. Nur START.exe austauschen; bisheriger Suchstand bleibt verwendbar.

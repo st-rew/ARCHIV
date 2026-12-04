@@ -3,7 +3,10 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog, font as tkfont
 from PIL import Image, ImageTk, ImageOps
+os.environ.setdefault('OPENCV_FFMPEG_THREADS','1')
 import cv2
+cv2.setNumThreads(1)
+from selection import SelectionMixin
 from engine import scan, Cancelled, deletion_plan, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
 
@@ -43,9 +46,9 @@ class Preview(ttk.Frame):
         im.thumbnail((112,64)); bg=Image.new('RGB',(112,64),'#e7e7e7')
         bg.paste(im,((112-im.width)//2,(64-im.height)//2))
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
-class App(tk.Tk):
+class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V1.4');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V1.5');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -95,12 +98,16 @@ class App(tk.Tk):
         self.bind('<Configure>',self.resize)
         for key,d in [('<Control-minus>',-1),('<Control-plus>',1),('<Control-KP_Subtract>',-1),('<Control-KP_Add>',1)]:
             self.bind(key,lambda e,d=d:self.zoom(d))
-        self.update_summary();self.after(100,self.poll)
+        self.setup_selection(actions);self.update_summary();self.after(100,self.poll)
     def resize(self,event):
         if event.widget is self:self.preview_visibility()
     def preview_visibility(self):
-        if self.showpreview.get() and self.winfo_height()>=440:self.previews.grid()
+        shown=self.showpreview.get() and self.winfo_height()>=440
+        if shown:self.previews.grid()
         else:self.previews.grid_remove()
+        if shown!=getattr(self,'preview_shown',None):
+            self.preview_shown=shown
+            if hasattr(self,'preview_job'):self.schedule_preview()
     def zoom(self,d):
         for name in ('TkDefaultFont','TkTextFont','TkHeadingFont','TkMenuFont','TkFixedFont'):
             f=tkfont.nametofont(name);n=f.cget('size');f.configure(size=(1 if n>=0 else -1)*max(6,min(18,abs(n)+d)))
@@ -177,47 +184,6 @@ class App(tk.Tk):
             d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
             self.data=d;self.loaded=False;self.marked.clear();self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
         except Exception as e:messagebox.showerror('Suchstand',str(e))
-    def fill(self):
-        self.tree.delete(*self.tree.get_children());self.current=None
-        self.detail.configure(text='Treffer anklicken, um beide Dateien zu prüfen.')
-        for p in self.pv:p.clear()
-        if self.data:
-            for k,p in enumerate(self.data['pairs']):
-                a,b=(self.data['entries'][p[x]] for x in ('a','b'))
-                if not os.path.exists(a['path']) or not os.path.exists(b['path']):continue
-                self.tree.insert('', 'end',iid=str(k),values=('☐','☐',Path(a['path']).name,Path(b['path']).name,p['kind'],'–' if p['score'] is None else str(p['score'])+' %',size(a['size']),size(b['size'])))
-        self.update_summary()
-        rows=self.tree.get_children()
-        if rows:
-            self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.select()
-    def tree_click(self,event):
-        if self.busy or self.tree.identify_region(event.x,event.y)!='cell':return
-        iid=self.tree.identify_row(event.y); col=self.tree.identify_column(event.x)
-        if iid and col in ('#1','#2'):
-            p=self.data['pairs'][int(iid)]; i=p['a' if col=='#1' else 'b']
-            if i in self.marked:self.marked.remove(i)
-            else:self.marked.add(i)
-            self.update_summary();return 'break'
-    def select(self,event=None):
-        sel=self.tree.selection()
-        if not sel or not self.data:
-            self.current=None;self.update_summary();return
-        candidate=self.data['pairs'][int(sel[0])]
-        if self.current is candidate and all(pv.entry is not None for pv in self.pv):
-            self.update_summary();return
-        self.current=candidate
-        p=self.current
-        for pv,k in zip(self.pv,('a','b')):pv.show(self.data['entries'][p[k]],p['offset_'+k])
-        self.detail.configure(text=f'{p["kind"]} | Start A {stamp(p["offset_a"])} / B {stamp(p["offset_b"])} | Vergleichsfenster {stamp(p["span"])}. Ähnliche Treffer immer selbst prüfen.')
-        self.update_summary()
-    def mark(self,k):
-        if self.busy or self.current is None:return
-        if getattr(self,'loaded',False):
-            messagebox.showwarning('Suchstand','Gespeicherte Treffer sind nur zur Ansicht. Bitte erneut suchen.');self.update_summary();return
-        i=self.current[('a','b')[k]]
-        if i in self.marked:self.marked.remove(i)
-        else:self.marked.add(i)
-        self.update_summary()
     def rename(self,k,new_stem=None):
         if self.busy or self.current is None or not self.data:return
         if getattr(self,'loaded',False):
@@ -241,34 +207,6 @@ class App(tk.Tk):
             self.fill()
             if iid and self.tree.exists(iid):
                 self.tree.selection_set(iid);self.tree.focus(iid);self.select()
-    def clear_marks(self):
-        self.marked.clear();self.update_summary()
-    def update_summary(self):
-        total=sum(self.data['entries'][i]['size'] for i in self.marked) if self.data else 0
-        n=len(self.marked)
-        self.summary.configure(text=f'{n} markiert | {size(total)} mögliche Freigabe. Eine Bestätigung für alle.')
-        self.deletebutton.configure(text=f'{n} löschen → Papierkorb',state='normal' if n and not self.busy and not getattr(self,'loaded',False) else 'disabled')
-        enabled=self.current is not None and not self.busy and not getattr(self,'loaded',False)
-        for i,k in enumerate(('a','b')):
-            self.markvars[i].set(bool(self.current and self.current[k] in self.marked))
-            self.markbuttons[i].configure(state='normal' if enabled else 'disabled')
-            self.renamebuttons[i].configure(state='normal' if enabled else 'disabled')
-            self.folderbuttons[i].configure(state='normal' if enabled else 'disabled')
-            self.singlebuttons[i].configure(state='normal' if enabled else 'disabled')
-        if self.data:
-            for iid in self.tree.get_children():
-                p=self.data['pairs'][int(iid)]
-                for k in ('a','b'):self.tree.set(iid,'mark_'+k,'☑' if p[k] in self.marked else '☐')
-    def review(self):
-        if not self.marked:return
-        win=tk.Toplevel(self);win.title('Markierte Dateien');win.geometry('850x400')
-        box=tk.Listbox(win,selectmode='extended');box.pack(fill='both',expand=True)
-        ids=sorted(self.marked)
-        for i in ids:box.insert('end',self.data['entries'][i]['path'])
-        def unmark():
-            for n in box.curselection():self.marked.discard(ids[n])
-            self.update_summary();win.destroy()
-        ttk.Button(win,text='Ausgewählte abwählen',command=unmark).pack()
     def delete(self,selection=None):
         selection=set(self.marked if selection is None else selection)
         if self.busy or not selection or not self.data:return
@@ -294,7 +232,7 @@ def main():
                 a.data=scan([d],threading.Event()); a.fill(); a.update()
                 assert len(a.tree.get_children())==1
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
-                assert all(p.photo is not None for p in a.pv)
+                a.render_preview();assert all(p.photo is not None for p in a.pv)
                 a.markbuttons[1].invoke(); assert len(a.marked)==1
                 assert a.tree.set(a.tree.get_children()[0],'mark_b')=='☑'
                 a.markbuttons[0].invoke(); assert len(a.marked)==2
@@ -304,7 +242,7 @@ def main():
                     assert widget.winfo_ismapped() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside window'
                 a.zoom(-1);a.zoom(1);a.update()
                 a.geometry('640x420');a.update()
-                for widget in [a.deletebutton,*a.markbuttons,*a.renamebuttons,*a.folderbuttons,*a.singlebuttons,a.tree,a.vscroll,a.hscroll]:
+                for widget in [a.deletebutton,*a.bulkbuttons,*a.markbuttons,*a.renamebuttons,*a.folderbuttons,*a.singlebuttons,a.tree,a.vscroll,a.hscroll]:
                     assert widget.winfo_ismapped() and widget.winfo_rootx()+widget.winfo_width()<=a.winfo_rootx()+a.winfo_width() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside small window: '+str(widget)
                 assert a.tree.winfo_height()>50 and not a.previews.winfo_ismapped()
                 a.geometry('800x500');a.update()
@@ -331,6 +269,7 @@ def main():
             finally:
                 for p in a.pv:p.clear()
                 a.destroy()
+        selection_smoke()
         return
     if '--recycle-smoke-test' in sys.argv:
         import tempfile, shutil, uuid
@@ -369,9 +308,9 @@ def main():
                 messagebox.showinfo=lambda *args,**kw:None
                 messagebox.showerror=lambda *args,**kw:errors.append(args)
                 saved=Path(d)/'Suchstand.json';saved.write_text(json.dumps(scan([d],threading.Event())),encoding='utf-8')
-                a.load(saved);a.update();assert not a.loaded and len(a.tree.get_children())==3
+                a.load(saved);a.update();assert not a.loaded and len(a.tree.get_children())==2
                 for iid in a.tree.get_children():
-                    p=a.data['pairs'][int(iid)]
+                    p=a.visible_pairs[iid]
                     for i,k in enumerate(('a','b')):
                         if Path(a.data['entries'][p[k]]['path']) in (other,third) and p[k] not in a.marked:
                             a.tree.selection_set(iid);a.select();a.markbuttons[i].invoke()
@@ -384,6 +323,91 @@ def main():
                 messagebox.askyesno,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
                 for p in a.pv:p.clear()
                 a.destroy()
+        bulk_recycle_smoke()
         return
     App().mainloop()
+
+def synthetic_pairs(root,n):
+    """Only synthetic media in CI. Each pair has different exact content."""
+    import shutil
+    entries=[];pairs=[]
+    for g in range(n):
+        p=Path(root)/f'{g:04d}-Original.png';q=Path(root)/f'{g:04d}-Kopie.png'
+        Image.new('RGB',(16,16),(g%256,g//256,90)).save(p);shutil.copyfile(p,q)
+        for f in (p,q):
+            st=f.stat()
+            entries.append(dict(path=str(f),size=st.st_size,mtime=st.st_mtime_ns,kind='Foto',w=16,h=16,duration=0))
+        pairs.append(dict(a=2*g,b=2*g+1,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0))
+    return dict(entries=entries,pairs=pairs,errors=[])
+
+def selection_smoke():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        a=App();a.save=lambda:None
+        try:
+            a.showpreview.set(False);a.preview_visibility();a.geometry('900x540');a.update()
+            a.data=synthetic_pairs(d,500);a.fill();a.update();rows=a.tree.get_children()
+            assert len(rows)==500 and len(a.data['entries'])==1000
+            def click(row,col,state=0):
+                a.tree.see(row);a.update();x,y,w,h=a.tree.bbox(row,col)
+                assert w>0 and h>0
+                a.tree.event_generate('<ButtonPress-1>',x=x+w//2,y=y+h//2,state=state)
+                a.tree.event_generate('<ButtonRelease-1>',x=x+w//2,y=y+h//2,state=state);a.update()
+            a.bulkbuttons[0].invoke();assert len(a.marked)==500
+            initial=set(a.marked);p=a.visible_pairs[rows[0]]
+            click(rows[0],'mark_a');assert a.marked==initial-{p['a']}
+            click(rows[0],'mark_b');assert a.marked==initial-{p['a']}|{p['b']}
+            a.bulkbuttons[5].invoke();assert a.marked=={x['b'] for x in a.visible_pairs.values()}
+            a.bulkbuttons[3].invoke();assert not a.marked
+            a.bulkbuttons[4].invoke();assert len(a.marked)==500
+            a.clear_marks()
+            click(rows[0],'mark_a');click(rows[387],'mark_a',1)
+            assert len(a.marked)==388 and len(a.tree.selection())==388
+            click(rows[200],'mark_a');assert len(a.marked)==387
+            a.clear_marks();click(rows[10],'left');click(rows[20],'left',4)
+            assert set(a.tree.selection())=={rows[10],rows[20]}
+            a.bulkbuttons[7].invoke();assert a.marked=={a.visible_pairs[r]['b'] for r in (rows[10],rows[20])}
+            click(rows[30],'left',1);assert len(a.tree.selection())==11
+            a.tree.focus_force();a.tree.event_generate('<Control-a>');a.update();assert len(a.tree.selection())==500
+            a.bulkbuttons[6].invoke();assert len(a.marked)==502
+            a.clear_marks()
+            a.geometry('640x420');a.update()
+            for w in [a.deletebutton,*a.bulkbuttons,*a.markbuttons,*a.renamebuttons,*a.singlebuttons,*a.folderbuttons,a.tree,a.vscroll,a.hscroll]:
+                assert w.winfo_ismapped() and w.winfo_rootx()+w.winfo_width()<=a.winfo_rootx()+a.winfo_width() and w.winfo_rooty()+w.winfo_height()<=a.winfo_rooty()+a.winfo_height(),str(w)
+            assert a.tree.winfo_height()>50
+            # A third copy of the first file: same reference, no deceptive second checkbox.
+            import shutil
+            p=Path(d)/'Extra.png';shutil.copyfile(a.data['entries'][0]['path'],p);st=p.stat()
+            a.data['entries'].append(dict(path=str(p),size=st.st_size,mtime=st.st_mtime_ns,kind='Foto',w=16,h=16,duration=0))
+            for i in (0,1):a.data['pairs'].append(dict(a=i,b=1000,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0))
+            a.fill();a.update();r,s=a.tree.get_children()[:2]
+            assert a.visible_pairs[r]['b']==a.visible_pairs[s]['b']
+            assert a.tree.set(r,'mark_b')=='☐' and a.tree.set(s,'mark_b')=='↗ frei'
+            click(s,'mark_a');assert a.tree.set(r,'mark_b')=='☐' and a.tree.set(s,'mark_a')=='☑'
+            click(s,'mark_b');assert a.tree.set(r,'mark_b')=='☑' and a.tree.set(s,'mark_b')=='↗ mark.'
+            a.bulkbuttons[4].invoke();assert len(a.marked)==501 and not any(p['b'] in a.marked for p in a.visible_pairs.values())
+        finally:a.destroy()
+
+def bulk_recycle_smoke():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        a=App();a.save=lambda:None
+        ask,info,error=messagebox.askyesno,messagebox.showinfo,messagebox.showerror
+        confirmations=[];errors=[]
+        try:
+            messagebox.askyesno=lambda *args,**kwargs:confirmations.append(args) or True
+            messagebox.showinfo=lambda *args,**kwargs:None
+            messagebox.showerror=lambda *args,**kwargs:errors.append(args)
+            a.showpreview.set(False);a.preview_visibility();a.data=synthetic_pairs(d,388);a.fill();a.update()
+            a.bulkbuttons[4].invoke();assert len(a.marked)==388
+            keep=[e['path'] for i,e in enumerate(a.data['entries']) if i not in a.marked]
+            remove=[a.data['entries'][i]['path'] for i in a.marked]
+            a.deletebutton.invoke();a.update()
+            assert not errors,errors
+            assert len(confirmations)==1 and all(os.path.exists(p) for p in keep) and not any(os.path.exists(p) for p in remove)
+            assert not a.marked and not a.tree.get_children()
+        finally:
+            messagebox.askyesno,messagebox.showinfo,messagebox.showerror=ask,info,error
+            a.destroy()
+
 if __name__=='__main__':main()
