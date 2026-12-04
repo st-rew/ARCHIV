@@ -1,9 +1,10 @@
-"""A/B comparisons with explicit, side-specific selection and safe bulk marking."""
+"""A/B comparisons with independent cell selections."""
 from collections import defaultdict
 from pathlib import Path
 import os
 import tkinter as tk
 from tkinter import ttk
+from checks import Checks
 
 
 def priority(e,i):
@@ -66,9 +67,8 @@ class SelectionMixin:
     def setup_selection(self, actions):
         self.visible_pairs = {}
         self.cells = defaultdict(list)
-        self.rendered = {}
-        self.origins = {}
-        self.bulk_note = ""
+        self.rendered = set()
+        self.checks = Checks()
         self.filtervar = tk.StringVar(value="Alle Treffer")
         self.anchor = None
         self.row_anchor = None
@@ -141,7 +141,7 @@ class SelectionMixin:
             if self.tree.exists(iid): self.tree.delete(iid)
         self.current = None; self.anchor = None; self.row_anchor = None
         self.visible_pairs = display_pairs(self.data)
-        self.cells = defaultdict(list); self.rendered = {}; self.bulk_note = ""
+        self.cells = defaultdict(list); self.rendered = set()
         for pv in self.pv: pv.clear()
         if self.data:
             entries = self.data['entries']
@@ -149,13 +149,8 @@ class SelectionMixin:
                 a,b = entries[p['a']],entries[p['b']]
                 self.cells[p['a']].append((iid,'a')); self.cells[p['b']].append((iid,'b'))
                 self.tree.insert('', 'end', iid=iid, values=('','',Path(a['path']).name,Path(b['path']).name,p['kind'], '–' if p['score'] is None else str(p['score'])+' %',f'{a["size"]/1048576:.2f} MB',f'{b["size"]/1048576:.2f} MB'))
-            self.marked.intersection_update(self.cells)
-        else:
-            self.marked.clear()
-        self.origins={i:c for i,c in self.origins.items() if i in self.marked and c in self.cells.get(i,())}
-        for i in self.marked:
-            self.origins.setdefault(i,self.cells[i][0])
-        self.detail.configure(text='A: größer/länger; ↗ A/B = dieselbe Datei dort bereits markiert.')
+        self.checks.reconcile(self.visible_pairs)
+        self.detail.configure(text='A: größer/länger. Häkchen sind unabhängig. Dateiliste vor dem Löschen prüfen.')
         self.apply_filter()
         self.update_summary(force=True)
         rows = self.tree.get_children()
@@ -169,43 +164,14 @@ class SelectionMixin:
             visible=choice=='Alle Treffer' or (choice=='Nur exakt')==(p['kind']=='Exakt')
             if visible:self.tree.move(iid,'','end')
             else:self.tree.detach(iid)
-        self.anchor=None;self.row_anchor=None;self.bulk_note=''
+        self.anchor=None;self.row_anchor=None
         rows=self.tree.get_children()
         if rows:self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.select()
         else:self.tree.selection_remove(self.tree.selection());self.current=None;self.schedule_preview()
         self.update_summary()
 
     def set_cells(self, cells, on):
-        for iid,side in cells:
-            i=self.visible_pairs[iid][side]
-            if on:
-                if i not in self.marked:self.marked.add(i);self.origins[i]=(iid,side)
-            elif i in self.marked:
-                self.marked.discard(i);self.origins.pop(i,None)
-
-    def safe_bulk(self, cells):
-        # Preserve at least one directly matched, sufficiently complete file.
-        # This is a planning check only: deletion_plan still checks files/hashes.
-        partners=defaultdict(set); reverse=defaultdict(set);entries=self.data['entries']
-        for p in self.data['pairs']:
-            a,b=p['a'],p['b']
-            if a not in self.cells or b not in self.cells:continue
-            for i,j in ((a,b),(b,a)):
-                if p['kind']=='Exakt' or entries[i]['kind']=='Foto' or entries[j]['duration']+1>=entries[i]['duration']:
-                    partners[i].add(j);reverse[j].add(i)
-        candidates={}
-        for iid,side in cells:candidates.setdefault(self.visible_pairs[iid][side],(iid,side))
-        available={i:len(js-self.marked) for i,js in partners.items()}
-        skipped=0
-        for i in sorted(candidates,key=lambda i:priority(entries[i],i)):
-            if i in self.marked:
-                # Do not change any previous selection on the opposite side.
-                continue
-            if not available.get(i,0) or any(j in self.marked and available.get(j,0)<=1 for j in reverse[i]):
-                skipped+=1;continue
-            self.marked.add(i);self.origins[i]=candidates[i]
-            for j in reverse[i]:available[j]-=1
-        self.bulk_note=f'{skipped} geschützt' if skipped else ''
+        self.checks.set(self.visible_pairs,cells,on)
 
     def tree_click(self,event):
         if self.busy or self.tree.identify_region(event.x,event.y)!='cell':
@@ -230,8 +196,7 @@ class SelectionMixin:
     def toggle_cell(self,iid,side,span=False):
         if self.busy or iid not in self.visible_pairs:
             return
-        i=self.visible_pairs[iid][side]
-        on=i not in self.marked
+        on=not self.checks.is_checked(self.visible_pairs,iid,side)
         if span and self.anchor and self.anchor[1]==side and self.anchor[0] in self.visible_pairs:
             rows=self.tree.get_children(); a,b=sorted((rows.index(self.anchor[0]),rows.index(iid)))
             cells=[(r,side) for r in rows[a:b+1]]
@@ -240,7 +205,6 @@ class SelectionMixin:
             cells=[(iid,side)]; self.anchor=(iid,side)
             if iid not in self.tree.selection():self.tree.selection_set(iid)
         self.tree.focus(iid); self.tree.focus_set()
-        self.bulk_note=''
         self.set_cells(cells,on)
         self.select();self.update_summary()
 
@@ -248,14 +212,8 @@ class SelectionMixin:
         if self.busy:return
         rows=self.tree.selection() if chosen else self.tree.get_children()
         cells=[(r,side) for r in rows if r in self.visible_pairs]
-        if replace:self.marked.clear();self.origins.clear()
-        self.bulk_note=''
-        if on:self.safe_bulk(cells)
-        else:
-            # Unmark only selections originating on the requested side.
-            ids={self.visible_pairs[r][side] for r,side in cells}
-            for i in ids:
-                if self.origins.get(i,('',None))[1]==side:self.marked.discard(i);self.origins.pop(i,None)
+        if replace:self.checks.clear()
+        self.set_cells(cells,on)
         self.update_summary()
 
     def select(self,event=None):
@@ -267,7 +225,7 @@ class SelectionMixin:
         if candidate is not self.current:
             self.current=candidate
             if candidate:
-                self.detail.configure(text=f'{candidate["kind"]} | Start A/B {candidate["offset_a"]:.1f}/{candidate["offset_b"]:.1f} s | ↗ A/B = Datei dort bereits markiert')
+                self.detail.configure(text=f'{candidate["kind"]} | Start A/B {candidate["offset_a"]:.1f}/{candidate["offset_b"]:.1f} s | Häkchen unabhängig')
             self.schedule_preview()
         self.update_summary()
 
@@ -286,44 +244,38 @@ class SelectionMixin:
 
     def mark(self,k):
         if self.busy or self.current is None:return
-        side=('a','b')[k]; i=self.current[side]
+        side=('a','b')[k]
         iid=next((r for r,p in self.visible_pairs.items() if p is self.current),None)
-        if iid is not None:self.set_cells([(iid,side)],self.current[side] not in self.marked)
-        self.bulk_note='';self.update_summary()
+        if iid is not None:self.set_cells([(iid,side)],not self.checks.is_checked(self.visible_pairs,iid,side))
+        self.update_summary()
 
     def clear_marks(self):
-        if not self.busy:self.marked.clear();self.origins.clear();self.bulk_note='';self.update_summary()
+        if not self.busy:self.checks.clear();self.update_summary()
 
     def update_summary(self,force=False):
+        self.marked=self.checks.file_ids()
         total=sum(self.data['entries'][i]['size'] for i in self.marked) if self.data else 0
         n=len(self.marked)
         visible=set(self.tree.get_children())
-        hidden=sum(1 for i in self.marked if self.origins.get(i,('',None))[0] not in visible)
-        extra=(' | '+self.bulk_note) if self.bulk_note else ''
-        if hidden:extra+=f' | {hidden} außerhalb Filter'
-        self.summary.configure(text=f'{n} Dateien markiert | {total/1048576:.2f} MB | {len(visible)} Treffer'+extra)
+        hidden=len(self.checks.hidden_ids(visible))
+        extra=f' | {hidden} außerhalb Filter' if hidden else ''
+        self.summary.configure(text=f'{n} Dateien | {len(self.checks.cells)} Häkchen | {total/1048576:.2f} MB'+extra)
         self.deletebutton.configure(text=f'{n} löschen → Papierkorb',state='normal' if n and not self.busy else 'disabled')
         enabled=self.current is not None and not self.busy
+        iid=next((r for r,p in self.visible_pairs.items() if p is self.current),None) if self.current else None
         for i,k in enumerate(('a','b')):
-            self.markvars[i].set(bool(self.current and self.current[k] in self.marked and self.origins.get(self.current[k])==(next((r for r,p in self.visible_pairs.items() if p is self.current),None),k)))
+            self.markvars[i].set(bool(iid is not None and self.checks.is_checked(self.visible_pairs,iid,k)))
             for widgets in (self.markbuttons,self.renamebuttons,self.folderbuttons,self.singlebuttons):
                 widgets[i].configure(state='normal' if enabled else 'disabled')
         for btn in self.bulkbuttons:
             btn.configure(state='normal' if visible and not self.busy else 'disabled')
         self.filterbox.configure(state='disabled' if self.busy else 'readonly')
         self.inspectbutton.configure(state='normal' if enabled else 'disabled')
-        # Only the explicitly selected occurrence has a checkbox tick. Other
-        # occurrences are labelled in the file-name column, never as new ticks.
-        now={i:self.origins.get(i) for i in self.marked}
-        changed=set(self.cells) if force else {i for i in set(self.rendered)|set(now) if self.rendered.get(i)!=now.get(i)}
-        for i in changed:
-            for j,(iid,side) in enumerate(self.cells.get(i,())):
-                active=i in self.marked and now[i]==(iid,side)
-                self.tree.set(iid,'mark_'+side,'☑' if active else ('↗ '+now[i][1].upper() if i in self.marked else '☐'))
-                name=Path(self.data['entries'][i]['path']).name
-                if i in self.marked and not active:name='[markiert] '+name
-                elif j:name+=' [↗ gleiche Datei]'
-                self.tree.set(iid,'left' if side=='a' else 'right',name)
+        now=set(self.checks.cells)
+        changed={(r,k,self.visible_pairs[r][k]) for r in self.visible_pairs for k in ('a','b')} if force else self.rendered.symmetric_difference(now)
+        for row,side,i in changed:
+            if row in self.visible_pairs and self.visible_pairs[row][side]==i:
+                self.tree.set(row,'mark_'+side,'☑' if (row,side,i) in now else '☐')
         self.rendered=now
 
     def review(self):
@@ -340,8 +292,8 @@ class SelectionMixin:
             ids[:]=sorted(self.marked,key=lambda i:self.data['entries'][i]['path'].casefold());box.delete(0,'end')
             for i in ids:box.insert('end',self.data['entries'][i]['path'])
         def unmark():
-            self.marked.difference_update(ids[n] for n in box.curselection());self.origins={i:c for i,c in self.origins.items() if i in self.marked};self.update_summary();refresh()
+            self.checks.remove_files({ids[n] for n in box.curselection()});self.update_summary();refresh()
         box.bind('<Control-a>',lambda e:(box.selection_set(0,'end'),'break')[1])
-        ttk.Button(win,text='Ausgewählte Dateien abwählen',command=unmark).pack(side='left',padx=6,pady=6)
+        ttk.Button(win,text='Alle Häkchen der gewählten Dateien entfernen',command=unmark).pack(side='left',padx=6,pady=6)
         ttk.Button(win,text='Zurück',command=win.destroy).pack(side='right',padx=6,pady=6)
         refresh();win.grab_set()

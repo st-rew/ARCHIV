@@ -49,7 +49,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V1.8');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V1.9');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -165,7 +165,7 @@ class App(SelectionMixin,tk.Tk):
         self.foldertext.configure(text=f'{len(self.roots)} Ordner')
     def start(self):
         if self.busy or not self.roots:return
-        self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.marked.clear(); self.fill()
+        self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.checks.clear(); self.fill()
         roots=list(self.roots); visual=self.visual.get()
         def work():
             try:self.q.put(('done',scan(roots,self.stop,lambda s:self.q.put(('status',s)),visual,cache_path=BASE/'Analysecache')))
@@ -200,7 +200,7 @@ class App(SelectionMixin,tk.Tk):
             d=json.loads(Path(path).read_text(encoding='utf-8'))
             valid={i for i,e in enumerate(d['entries']) if Path(e['path']).is_absolute() and Path(e['path']).suffix.lower() in PHOTOS|VIDEOS and e['kind'] in ('Foto','Video') and unchanged(e)}
             d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
-            self.data=d;self.loaded=False;self.marked.clear();self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
+            self.data=d;self.loaded=False;self.checks.clear();self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
         except Exception as e:messagebox.showerror('Suchstand',str(e))
     def rename(self,k,new_stem=None):
         if self.busy or self.current is None or not self.data:return
@@ -225,21 +225,54 @@ class App(SelectionMixin,tk.Tk):
             self.fill()
             if iid and self.tree.exists(iid):
                 self.tree.selection_set(iid);self.tree.focus(iid);self.select()
+    def confirm_delete(self,paths,note):
+        win=tk.Toplevel(self);win.title('Papierkorb – genaue Dateiliste')
+        win.geometry('800x420');win.minsize(420,260);win.transient(self)
+        win.columnconfigure(0,weight=1);win.rowconfigure(1,weight=1)
+        ttk.Label(win,text=f'{len(paths)} unterschiedliche Dateien in den Papierkorb verschieben?\nNur die unten aufgeführten Dateipfade werden verschoben.'+note,wraplength=390,justify='left',padding=6).grid(row=0,column=0,columnspan=2,sticky='ew')
+        box=tk.Listbox(win,exportselection=False)
+        sy=ttk.Scrollbar(win,orient='vertical',command=box.yview)
+        sx=ttk.Scrollbar(win,orient='horizontal',command=box.xview)
+        box.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+        box.grid(row=1,column=0,sticky='nsew',padx=(6,0));sy.grid(row=1,column=1,sticky='ns')
+        sx.grid(row=2,column=0,sticky='ew',padx=(6,0))
+        for p in paths:box.insert('end',p)
+        row=ttk.Frame(win,padding=6);row.grid(row=3,column=0,columnspan=2,sticky='ew')
+        result=[False]
+        def accept():
+            result[0]=True;win.destroy()
+        cancel=ttk.Button(row,text='Abbrechen',command=win.destroy);cancel.pack(side='right',padx=4)
+        ttk.Button(row,text=f'{len(paths)} Dateien in Papierkorb',command=accept).pack(side='right',padx=4)
+        win.bind('<Escape>',lambda e:win.destroy())
+        win.grab_set();cancel.focus_set();self.wait_window(win)
+        return result[0]
+
     def delete(self,selection=None):
-        selection=set(self.marked if selection is None else selection)
+        batch=selection is None
+        selection=set(self.checks.file_ids() if batch else selection)
         if self.busy or not selection or not self.data:return
         if getattr(self,'loaded',False):messagebox.showwarning('Suchstand','Bitte erneut suchen.');return
-        hidden=sum(1 for i in selection if i in self.origins and self.origins[i][0] not in self.tree.get_children())
+        hidden=len(self.checks.hidden_ids(set(self.tree.get_children()))) if batch else 0
+        repeated=sum(1 for i in selection if batch and any(not self.checks.is_checked(self.visible_pairs,r,s) for r,s in self.cells.get(i,())))
         note=f'\nDavon {hidden} außerhalb des aktuellen Filters.' if hidden else ''
-        if not messagebox.askyesno('Papierkorb',f'{len(selection)} Datei(en) in den Windows-Papierkorb verschieben?{note}\nÄhnliche Videos können unterschiedliche Tonspuren enthalten.'):return
+        if repeated:note+=f'\n{repeated} Datei(en) stehen auch in anderen, nicht angehakten Zeilen. Entscheidend ist diese Dateiliste.'
+        entries=self.data['entries']
+        selected_paths=[entries[i]['path'] for i in sorted(selection)]
+        if not self.confirm_delete(selected_paths,note):return
+        try:
+            paths=deletion_plan(self.data,selection)
+        except Exception as e:
+            messagebox.showerror('Nichts verschoben',str(e)+'\nDeine Häkchen bleiben unverändert.')
+            return
         for p in self.pv:p.clear()
         try:
-            paths=deletion_plan(self.data,selection);recycle(paths)
+            recycle(paths)
             messagebox.showinfo('Papierkorb',f'{len(paths)} Dateien verschoben.')
         except Exception as e:messagebox.showerror('Papierkorb',str(e))
         finally:
-            self.marked={i for i in self.marked if os.path.exists(self.data['entries'][i]['path'])}
+            self.checks.remove_files({i for i in selection if not os.path.exists(entries[i]['path'])})
             self.fill();self.save()
+
 def main():
     if '--smoke-test' in sys.argv:
         import tempfile, shutil
@@ -264,6 +297,7 @@ def main():
                 assert a.tree.set(a.tree.get_children()[0],'mark_b')=='☑'
                 a.markbuttons[0].invoke(); assert len(a.marked)==2
                 a.clear_marks(); assert not a.marked
+                confirmation_smoke(a)
                 a.geometry('800x500');a.update()
                 for widget in [a.deletebutton,*a.markbuttons,*a.renamebuttons]:
                     assert widget.winfo_ismapped() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside window'
@@ -328,10 +362,10 @@ def main():
             first=Path(d)/'Original.png'; other=Path(d)/(token+'-GUI.png'); third=Path(d)/(token+'-GUI2.png')
             Image.new('RGB',(100,80),(30,70,120)).save(first);shutil.copyfile(first,other);shutil.copyfile(first,third)
             a=App(); a.save=lambda:None
-            original_ask,original_info,original_error=messagebox.askyesno,messagebox.showinfo,messagebox.showerror
+            original_ask,original_info,original_error=a.confirm_delete,messagebox.showinfo,messagebox.showerror
             errors=[];confirmations=[]
             try:
-                messagebox.askyesno=lambda *args,**kw: confirmations.append(args) or True
+                a.confirm_delete=lambda *args,**kw: confirmations.append(args) or True
                 messagebox.showinfo=lambda *args,**kw:None
                 messagebox.showerror=lambda *args,**kw:errors.append(args)
                 saved=Path(d)/'Suchstand.json';saved.write_text(json.dumps(scan([d],threading.Event())),encoding='utf-8')
@@ -344,10 +378,10 @@ def main():
                 assert len(a.marked)==2
                 a.deletebutton.invoke();a.update()
                 assert not errors,errors
-                assert len(confirmations)==1 and first.exists() and not other.exists() and not third.exists()
+                assert len(confirmations)==1 and set(confirmations[0][0])=={str(other),str(third)} and first.exists() and not other.exists() and not third.exists()
                 assert not a.marked and not a.tree.get_children()
             finally:
-                messagebox.askyesno,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
+                a.confirm_delete,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
                 for p in a.pv:p.clear()
                 a.destroy()
         bulk_recycle_smoke()
@@ -396,7 +430,7 @@ def selection_smoke():
             a.bulkbuttons[7].invoke();assert a.marked=={a.visible_pairs[r]['b'] for r in (rows[10],rows[20])}
             click(rows[30],'left',1);assert len(a.tree.selection())==11
             a.tree.focus_force();a.tree.event_generate('<Control-a>');a.update();assert len(a.tree.selection())==500
-            a.bulkbuttons[6].invoke();assert len(a.marked)==500
+            a.bulkbuttons[6].invoke();assert len(a.marked)==502
             a.clear_marks()
             a.geometry('640x420');a.update()
             for w in [a.deletebutton,*a.bulkbuttons,*a.markbuttons,*a.renamebuttons,*a.singlebuttons,*a.folderbuttons,a.tree,a.vscroll,a.hscroll]:
@@ -410,7 +444,9 @@ def selection_smoke():
             a.fill();a.update()
             r,s=[iid for iid,p in a.visible_pairs.items() if p['a']==0 and p['b'] in (1,1000)]
             assert a.tree.set(r,'mark_a')=='☐' and a.tree.set(s,'mark_a')=='☐'
-            click(s,'mark_a');assert a.tree.set(s,'mark_a')=='☑' and a.tree.set(r,'mark_a')=='↗ A'
+            click(s,'mark_a');assert a.tree.set(s,'mark_a')=='☑' and a.tree.set(r,'mark_a')=='☐'
+            click(r,'mark_a');assert len(a.marked)==1 and len(a.checks.cells)==2
+            click(s,'mark_a');assert a.tree.set(r,'mark_a')=='☑' and a.tree.set(s,'mark_a')=='☐'
             click(r,'mark_a');assert not a.marked
             a.bulkbuttons[5].invoke();assert len(a.marked)==501 and not any(p['a'] in a.marked for p in a.visible_pairs.values())
             assert all(a.tree.set(iid,'mark_a')=='☐' for iid in a.tree.get_children())
@@ -419,9 +455,13 @@ def selection_smoke():
             a.data['pairs']=[dict(a=0,b=2,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=2,b=4,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=6,b=7,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0)]
             for i,n in ((0,3000),(2,2000),(4,1000)):a.data['entries'][i]['size']=n
             a.fill();a.update();assert len(a.tree.get_children())==3
-            a.bulkbuttons[5].invoke();assert a.marked=={4,7}
+            a.bulkbuttons[5].invoke();assert a.marked=={2,4,7}
             assert all(a.tree.set(iid,'mark_a')!='☑' for iid in a.tree.get_children())
-            assert '1 geschützt' in a.summary.cget('text')
+            first=next(r for r,p in a.visible_pairs.items() if p['b']==2)
+            second=next(r for r,p in a.visible_pairs.items() if p['a']==2)
+            assert a.tree.set(first,'mark_b')=='☑' and a.tree.set(second,'mark_a')=='☐'
+            click(second,'mark_a');assert a.tree.set(first,'mark_b')=='☑' and a.tree.set(second,'mark_a')=='☑'
+            click(second,'mark_a');assert a.tree.set(first,'mark_b')=='☑' and a.tree.set(second,'mark_a')=='☐'
             a.clear_marks();a.bulkbuttons[0].invoke();assert all(a.tree.set(iid,'mark_b')!='☑' for iid in a.tree.get_children())
             old=set(a.marked);a.filtervar.set('Nur exakt');a.apply_filter();a.update();assert len(a.tree.get_children())==1 and a.marked==old
             a.filtervar.set('Nur ähnlich / Ausschnitte');a.apply_filter();a.update();assert len(a.tree.get_children())==2 and a.marked==old
@@ -434,10 +474,10 @@ def bulk_recycle_smoke():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         a=App();a.save=lambda:None
-        ask,info,error=messagebox.askyesno,messagebox.showinfo,messagebox.showerror
+        ask,info,error=a.confirm_delete,messagebox.showinfo,messagebox.showerror
         confirmations=[];errors=[]
         try:
-            messagebox.askyesno=lambda *args,**kwargs:confirmations.append(args) or True
+            a.confirm_delete=lambda *args,**kwargs:confirmations.append(args) or True
             messagebox.showinfo=lambda *args,**kwargs:None
             messagebox.showerror=lambda *args,**kwargs:errors.append(args)
             a.showpreview.set(False);a.preview_visibility();a.data=synthetic_pairs(d,388);a.fill();a.update()
@@ -446,10 +486,38 @@ def bulk_recycle_smoke():
             remove=[a.data['entries'][i]['path'] for i in a.marked]
             a.deletebutton.invoke();a.update()
             assert not errors,errors
-            assert len(confirmations)==1 and all(os.path.exists(p) for p in keep) and not any(os.path.exists(p) for p in remove)
+            assert len(confirmations)==1 and set(confirmations[0][0])==set(remove) and all(os.path.exists(p) for p in keep) and not any(os.path.exists(p) for p in remove)
             assert not a.marked and not a.tree.get_children()
         finally:
-            messagebox.askyesno,messagebox.showinfo,messagebox.showerror=ask,info,error
+            a.confirm_delete,messagebox.showinfo,messagebox.showerror=ask,info,error
             a.destroy()
+
+
+def confirmation_smoke(a):
+    # Exercise the actual modal: verify exact file list and both buttons.
+    from tkinter import Listbox, Toplevel
+    paths=[e['path'] for e in a.data['entries']]
+    def descendants(w):
+        for c in w.winfo_children():
+            yield c
+            yield from descendants(c)
+    def close_modal(accept):
+        win=next(w for w in a.winfo_children() if isinstance(w,Toplevel) and w.title()=='Papierkorb – genaue Dateiliste')
+        box=next(w for w in descendants(win) if isinstance(w,Listbox))
+        assert list(box.get(0,'end'))==paths
+        text='Dateien in Papierkorb' if accept else 'Abbrechen'
+        next(w for w in descendants(win) if isinstance(w,ttk.Button) and text in w.cget('text')).invoke()
+    a.after(100,lambda:close_modal(False));assert not a.confirm_delete(paths,'')
+    a.after(100,lambda:close_modal(True));assert a.confirm_delete(paths,'')
+    # A safety conflict does not change marks or remove any file.
+    a.bulk('a');a.bulk('b')
+    before=set(a.checks.cells);confirm,error=a.confirm_delete,messagebox.showerror
+    errors=[]
+    try:
+        a.confirm_delete=lambda *args:True
+        messagebox.showerror=lambda *args,**kw:errors.append(args)
+        a.delete();assert errors and a.checks.cells==before and all(os.path.exists(p) for p in paths)
+    finally:
+        a.confirm_delete=confirm;messagebox.showerror=error;a.clear_marks()
 
 if __name__=='__main__':main()

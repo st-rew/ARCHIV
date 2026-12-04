@@ -28,3 +28,6 @@ A enthält die größere Datei (bei Videos zuerst die längere Laufzeit). B ist 
 
 ## V1.8
 Groß vergleichen: A/B-Bilder oder Videostandbilder nebeneinander, Einpassen, 100-Prozent-Ansicht, Scrollen und vollständige Dateipfade. Doppelklick auf Dateiname oder Vorschaubild öffnet den Vergleich. Ordner A/B und Im Explorer zeigen wählen die konkrete Datei über die Windows-Shell aus. Keine automatische Wiedergabe. V1.7-Auswahl und V1.6-Suche bleiben erhalten.
+
+## V1.9
+Jedes Häkchen ist ausschließlich seiner Zelle zugeordnet; keine automatische Markierung oder Abwahl anderer Zellen. Alle A/B betrifft nur die gewählte sichtbare Spalte. Nur A/B ersetzt die Auswahl ausdrücklich. Dieselbe Datei kann in mehreren Vergleichen stehen; beim Löschen werden die angehakten Dateipfade genau einmal zusammengeführt. Die Bestätigung zeigt die vollständige scrollbare Dateiliste und weist auf Mehrfachvorkommen hin. Bei einem Schutzkonflikt bleibt die Auswahl unverändert, nichts wird verschoben. Bestehende Suchstände, Sortierung, Filter, Großansicht und Suchtechnik bleiben erhalten.
