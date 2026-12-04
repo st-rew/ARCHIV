@@ -31,3 +31,6 @@ Groß vergleichen: A/B-Bilder oder Videostandbilder nebeneinander, Einpassen, 10
 
 ## V1.9
 Jedes Häkchen ist ausschließlich seiner Zelle zugeordnet; keine automatische Markierung oder Abwahl anderer Zellen. Alle A/B betrifft nur die gewählte sichtbare Spalte. Nur A/B ersetzt die Auswahl ausdrücklich. Dieselbe Datei kann in mehreren Vergleichen stehen; beim Löschen werden die angehakten Dateipfade genau einmal zusammengeführt. Die Bestätigung zeigt die vollständige scrollbare Dateiliste und weist auf Mehrfachvorkommen hin. Bei einem Schutzkonflikt bleibt die Auswahl unverändert, nichts wird verschoben. Bestehende Suchstände, Sortierung, Filter, Großansicht und Suchtechnik bleiben erhalten.
+
+## V2.0
+Treffergruppen statt Dateipaare: jede physische Datei erscheint einmal mit einem eigenen Häkchen. A = größte Datei der Gruppe (Videos zuerst längste Laufzeit, dann Dateigröße), alle weiteren B. A ist nur Vergleichsreferenz, keine automatische Löschmarkierung. Klick auf B vergleicht A und B. Gruppen können exakte und ähnliche Treffer enthalten; Filter zeigen vollständige Gruppen mit der jeweiligen Trefferart. Indirekte Ähnlichkeit wird ausdrücklich als solche angezeigt. Löschprüfung verwendet weiterhin nur direkte Treffer und verändert keine Auswahl. Vorhandener Suchstand bleibt verwendbar.
