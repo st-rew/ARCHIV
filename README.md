@@ -25,3 +25,6 @@ Videoanalyse liest die Bildfolge fortlaufend statt für jedes Prüfbild neu zu s
 
 ## V1.7
 A enthält die größere Datei (bei Videos zuerst die längere Laufzeit). B ist die Alternative. Filter: Alle Treffer, Nur exakt, Nur ähnlich / Ausschnitte. Sammelmarkierung berücksichtigt direkt verbleibende Gegenstücke; gefährdete Dateien bleiben geschützt. Ein Häkchen pro tatsächlich markierter Datei; ↗ A/B ist ausschließlich ein Verweis auf die Markierung derselben Datei in einer anderen Zeile. Markierte Dateien außerhalb des Filters bleiben ausdrücklich in der Summenanzeige und Löschbestätigung sichtbar. Die schnelle V1.6-Suchtechnik und die Papierkorbfunktion bleiben unverändert.
+
+## V1.8
+Groß vergleichen: A/B-Bilder oder Videostandbilder nebeneinander, Einpassen, 100-Prozent-Ansicht, Scrollen und vollständige Dateipfade. Doppelklick auf Dateiname oder Vorschaubild öffnet den Vergleich. Ordner A/B und Im Explorer zeigen wählen die konkrete Datei über die Windows-Shell aus. Keine automatische Wiedergabe. V1.7-Auswahl und V1.6-Suche bleiben erhalten.

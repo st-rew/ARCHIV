@@ -92,7 +92,8 @@ class SelectionMixin:
         self.filterbox=ttk.Combobox(bulk,textvariable=self.filtervar,values=('Alle Treffer','Nur exakt','Nur ähnlich / Ausschnitte'),state='readonly',width=22)
         self.filterbox.grid(row=2,column=0,columnspan=2,sticky='ew',padx=1,pady=1)
         self.filterbox.bind('<<ComboboxSelected>>',self.apply_filter)
-        ttk.Label(bulk,text='A: größer / länger').grid(row=2,column=2,columnspan=2,sticky='w',padx=4)
+        self.inspectbutton=ttk.Button(bulk,text='Groß vergleichen',command=self.inspect)
+        self.inspectbutton.grid(row=2,column=2,columnspan=2,sticky='ew',padx=1,pady=1)
         self.tree.configure(selectmode='extended')
         self.tree.bind('<Control-a>', self.select_all_rows)
         self.tree.bind('<Control-A>', self.select_all_rows)
@@ -310,6 +311,7 @@ class SelectionMixin:
         for btn in self.bulkbuttons:
             btn.configure(state='normal' if visible and not self.busy else 'disabled')
         self.filterbox.configure(state='disabled' if self.busy else 'readonly')
+        self.inspectbutton.configure(state='normal' if enabled else 'disabled')
         # Only the explicitly selected occurrence has a checkbox tick. Other
         # occurrences are labelled in the file-name column, never as new ticks.
         now={i:self.origins.get(i) for i in self.marked}

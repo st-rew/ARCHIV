@@ -9,6 +9,7 @@ cv2.setNumThreads(1)
 from selection import SelectionMixin
 from engine import scan, Cancelled, deletion_plan, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
+from inspection import show_comparison, reveal_file
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
 STATE=BASE/'Suchstand.json'
@@ -48,7 +49,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V1.7');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V1.8');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -94,7 +95,11 @@ class App(SelectionMixin,tk.Tk):
         self.detail=ttk.Label(self,text='Häkchen direkt in den Spalten A/B setzen. Datei anklicken für Details.',padding=(6,2));self.detail.grid(row=5,column=0,sticky='ew')
         self.previews=ttk.Frame(self,height=88);self.previews.grid(row=6,column=0,sticky='ew');self.previews.grid_propagate(False);self.previews.columnconfigure((0,1),weight=1);self.previews.rowconfigure(0,weight=1)
         self.pv=[Preview(self.previews),Preview(self.previews)]
-        for i,p in enumerate(self.pv):p.grid(row=0,column=i,sticky='nsew')
+        for i,p in enumerate(self.pv):
+            p.grid(row=0,column=i,sticky='nsew')
+            p.image.bind('<Double-Button-1>',lambda e:self.inspect())
+            p.title.bind('<Double-Button-1>',lambda e:self.inspect())
+        self.tree.bind('<Double-Button-1>',self.inspect_double)
         self.bind('<Configure>',self.resize)
         for key,d in [('<Control-minus>',-1),('<Control-plus>',1),('<Control-KP_Subtract>',-1),('<Control-KP_Add>',1)]:
             self.bind(key,lambda e,d=d:self.zoom(d))
@@ -126,8 +131,21 @@ class App(SelectionMixin,tk.Tk):
     def open_folder(self,k):
         if self.current is None or self.busy:return
         p=self.data['entries'][self.current[('a','b')[k]]]['path']
-        try:os.startfile(str(Path(p).parent))
-        except OSError as e:messagebox.showerror('Ordner öffnen',str(e),parent=self)
+        self.reveal_path(p)
+    def reveal_path(self,p):
+        try:reveal_file(p)
+        except OSError as e:messagebox.showerror('Datei im Explorer zeigen',str(e),parent=self)
+    def inspect_double(self,event):
+        if self.tree.identify_region(event.x,event.y)=='cell' and self.tree.identify_column(event.x) in ('#3','#4'):
+            iid=self.tree.identify_row(event.y)
+            if iid:
+                self.tree.selection_set(iid);self.tree.focus(iid);self.select();self.inspect()
+            return 'break'
+    def inspect(self):
+        if self.busy or self.current is None:return
+        win=show_comparison(self,self.data['entries'],self.current,self.reveal_path)
+        win.transient(self);win.grab_set();win.focus_set()
+        return win
     def delete_single(self,k):
         if self.current is None or self.busy:return
         i=self.current[('a','b')[k]]
@@ -235,6 +253,13 @@ def main():
                 assert len(a.tree.get_children())==1
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
                 a.render_preview();assert all(p.photo is not None for p in a.pv)
+                win=a.inspect();a.update();assert all(p.source is not None and p.photo is not None for p in win.panes)
+                win.panes[0].set_fit(False);assert win.panes[0].photo.width()==100
+                win.destroy();a.update()
+                seen=[];actual=a.reveal_path;a.reveal_path=seen.append
+                for i in (0,1):a.folderbuttons[i].invoke()
+                assert seen==[a.data['entries'][a.current[k]]['path'] for k in ('a','b')]
+                a.reveal_path=actual
                 a.markbuttons[1].invoke(); assert len(a.marked)==1
                 assert a.tree.set(a.tree.get_children()[0],'mark_b')=='☑'
                 a.markbuttons[0].invoke(); assert len(a.marked)==2
