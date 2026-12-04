@@ -6,7 +6,7 @@ import numpy as np
 from photo_match import PreparedPhoto, PhotoIndex
 
 
-def sample_video(path, stop, signature, check):
+def sample_video(path, stop, signature, check, resume=None, save_partial=None):
     cap = cv2.VideoCapture(path)
     try:
         if not cap.isOpened():
@@ -19,10 +19,15 @@ def sample_video(path, stop, signature, check):
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         count = math.ceil(duration * 2)
-        sig = []
+        sig = list(resume or [])[:count]
         current = -1
         last = None
-        for i in range(count):
+        if sig and len(sig)<count:
+            target=min(int(n)-1,int(len(sig)*fps/2+.5))
+            cap.set(cv2.CAP_PROP_POS_FRAMES,target)
+            if abs(cap.get(cv2.CAP_PROP_POS_FRAMES)-target)<.5:current=target-1
+            else:cap.set(cv2.CAP_PROP_POS_FRAMES,0)
+        for i in range(len(sig),count):
             check(stop)
             target = min(int(n)-1, int(i * fps / 2 + .5))
             while current < target:
@@ -39,11 +44,13 @@ def sample_video(path, stop, signature, check):
                     ok, frame = cap.retrieve()
                     last = signature(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)) if ok else None
             sig.append(last)
+            if save_partial is not None and len(sig)%300==0:save_partial(sig)
         if not any(x is not None for x in sig):
             raise ValueError('Keine Videobilder lesbar')
         return sig, w, h, duration
     finally:
         cap.release()
+        if save_partial is not None and 'sig' in locals():save_partial(sig)
 
 
 class PreparedVideo:

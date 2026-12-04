@@ -1,4 +1,4 @@
-import os, sys, json, queue, threading, time
+import os, sys, json, queue, threading, time, copy
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog, font as tkfont
@@ -7,12 +7,13 @@ os.environ.setdefault('OPENCV_FFMPEG_THREADS','1')
 import cv2
 cv2.setNumThreads(1)
 from selection import SelectionMixin
-from engine import scan, Cancelled, deletion_plan, DeletionBlocked, rename_media, unchanged, PHOTOS, VIDEOS
+from engine import scan, collect_media, Cancelled, deletion_plan, DeletionBlocked, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
 from inspection import show_comparison, reveal_file, bind_tree_inspection
 from group_preview import show_group
 from inline_table import InlineTable
 from grouping import compare
+from staged_search import STAGES,LABELS,ALL_KINDS,init_data,prepare,run_stages
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
 STATE=BASE/'Suchstand.json'
@@ -52,8 +53,10 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V2.2');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V2.3');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
+        self.stagevars={k:tk.BooleanVar(value=k in ('1','2')) for k in STAGES}
+        self.close_after_pause=False
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
         # Only the result table can grow. Action rows have absolute priority.
@@ -67,12 +70,14 @@ class App(SelectionMixin,tk.Tk):
         search=ttk.Frame(self,padding=(4,0));search.grid(row=1,column=0,sticky='ew')
         ttk.Button(search,text='Ordner…',command=self.folder_dialog).grid(row=0,column=0,padx=2)
         ttk.Button(search,text='Suche starten',command=self.start).grid(row=0,column=1,padx=2)
-        ttk.Button(search,text='Abbrechen',command=self.cancel).grid(row=0,column=2,padx=2)
+        self.pausebutton=ttk.Button(search,text='Pause',command=self.cancel,state='disabled');self.pausebutton.grid(row=0,column=2,padx=2)
         ttk.Button(search,text='Suchstand laden',command=self.load).grid(row=0,column=3,padx=2)
-        self.foldertext=ttk.Label(search,text='0 Ordner',anchor='w');self.foldertext.grid(row=0,column=4,padx=2,sticky='ew')
+        self.resumebutton=ttk.Button(search,text='Fortsetzen',command=self.resume,state='disabled');self.resumebutton.grid(row=0,column=4,padx=2)
+        self.foldertext=ttk.Label(search,text='0 Ordner',anchor='w');self.foldertext.grid(row=1,column=2,columnspan=3,padx=2,sticky='ew')
+        ttk.Button(search,text='Suchstufen…',command=self.stage_dialog).grid(row=1,column=0,columnspan=2,sticky='ew',padx=2)
         search.columnconfigure(4,weight=1)
         self.status=ttk.Label(self,text='Ordner wählen oder vorhandenen Suchstand laden.',anchor='w',padding=(6,2));self.status.grid(row=2,column=0,sticky='ew')
-        self.progress=ttk.Progressbar(search,mode='indeterminate',length=80);self.progress.grid(row=1,column=0,columnspan=5,sticky='ew')
+        self.progress=ttk.Progressbar(search,mode='indeterminate',length=80);self.progress.grid(row=2,column=0,columnspan=5,sticky='ew')
         pairbar=ttk.Frame(self,padding=(4,2));pairbar.grid(row=3,column=0,sticky='ew')
         self.markvars=[tk.BooleanVar(),tk.BooleanVar()]
         self.markbuttons=[];self.renamebuttons=[];self.folderbuttons=[];self.singlebuttons=[]
@@ -117,9 +122,25 @@ class App(SelectionMixin,tk.Tk):
         row=ttk.Frame(win);row.pack(fill='x',padx=6,pady=4)
         ttk.Button(row,text='Hinzufügen',command=self.add).pack(side='left')
         ttk.Button(row,text='Entfernen',command=self.remove).pack(side='left')
-        ttk.Checkbutton(win,text='Ähnliche Inhalte / Videoausschnitte',variable=self.visual).pack(anchor='w',padx=6)
+        ttk.Checkbutton(win,text='Ähnliche Fotos suchen',variable=self.visual).pack(anchor='w',padx=6)
         ttk.Button(row,text='Fertig',command=win.destroy).pack(side='right')
         win.grab_set()
+    def stage_dialog(self):
+        if self.busy:return
+        win=tk.Toplevel(self);win.title('Suchstufen auswählen');win.geometry('520x350');win.transient(self)
+        ttk.Label(win,text='Videos – gewünschte Stufen kombinieren',padding=8).pack(anchor='w')
+        for k in STAGES:
+            ttk.Checkbutton(win,text=f'{k} – {LABELS[k]}',variable=self.stagevars[k]).pack(anchor='w',padx=10,pady=4)
+        ttk.Checkbutton(win,text='Ähnliche Fotos suchen',variable=self.visual).pack(anchor='w',padx=10,pady=6)
+        done=self.data.get('search',{}).get('done',[]) if self.data else []
+        ttk.Label(win,text='Abgeschlossen: '+(', '.join(done) if done else 'noch keine')+'\nFortsetzen ergänzt noch nicht abgeschlossene Stufen.',wraplength=470,padding=8).pack(anchor='w')
+        ttk.Button(win,text='Fertig',command=win.destroy).pack(pady=5)
+        win.grab_set()
+    def options(self):
+        return [k for k in STAGES if self.stagevars[k].get()]
+    def search_buttons(self):
+        self.pausebutton.configure(state='normal' if self.busy else 'disabled')
+        self.resumebutton.configure(state='normal' if not self.busy and self.data is not None else 'disabled')
     def open_folder(self,k):
         if self.current is None or self.busy:return
         p=self.data['entries'][self.current[('a','b')[k]]]['path']
@@ -152,8 +173,8 @@ class App(SelectionMixin,tk.Tk):
         super().destroy()
     def on_close(self):
         if self.busy:
-            self.stop.set(); return
-        self.destroy()
+            self.close_after_pause=True;self.cancel();return
+        self.save();self.destroy()
     def add(self):
         if self.busy:return
         p=filedialog.askdirectory()
@@ -164,26 +185,62 @@ class App(SelectionMixin,tk.Tk):
         self.foldertext.configure(text=f'{len(self.roots)} Ordner')
     def start(self):
         if self.busy or not self.roots:return
-        self.loaded=False; self.stop.clear(); self.busy=True; self.progress.start(12); self.data=None; self.checks.clear(); self.blocked.clear(); self.filtervar.set('Alle Gruppen'); self.fill()
-        roots=list(self.roots); visual=self.visual.get()
+        if self.data and not messagebox.askyesno('Neue Suche','Neue Suche starten? Der bisherige Suchstand wird ersetzt. Zum Ergänzen oder Weiterarbeiten Fortsetzen verwenden.'):return
+        self.loaded=False;self.data=None;self.checks.clear();self.blocked.clear();self.filtervar.set('Alle Gruppen');self.fill()
+        self.launch(None)
+    def resume(self):
+        if self.busy or self.data is None:return
+        self.launch(copy.deepcopy(self.data))
+    def launch(self,data):
+        self.stop.clear();self.busy=True;self.progress.start(12);self.search_buttons();self.update_summary()
+        roots=list(self.roots);visual=self.visual.get();options=self.options()
         def work():
-            try:self.q.put(('done',scan(roots,self.stop,lambda s:self.q.put(('status',s)),visual,cache_path=BASE/'Analysecache')))
-            except Cancelled:self.q.put(('cancel','Suche abgebrochen'))
-            except Exception as e:self.q.put(('error',str(e)))
+            current=data
+            try:
+                if current is None:
+                    self.q.put(('status','Dateien erfassen…'))
+                    entries,errors=collect_media(roots,self.stop)
+                    current=init_data(entries,errors,roots,options,visual)
+                prepare(current,roots,options,visual)
+                def checkpoint(d,force):
+                    self.q.put(('checkpoint',copy.deepcopy(d)))
+                last=[0.0]
+                def progress(msg):
+                    now=time.monotonic()
+                    if now-last[0]>=.15:
+                        self.q.put(('status',msg));last[0]=now
+                result=run_stages(current,self.stop,progress,checkpoint,BASE/'Analysecache',options,visual)
+                self.q.put((result,current))
+            except Cancelled:self.q.put(('paused',current))
+            except Exception as e:self.q.put(('failure',(current,str(e))))
         threading.Thread(target=work,daemon=True).start()
-    def cancel(self): self.stop.set()
+    def cancel(self):
+        if self.busy:
+            self.stop.set();self.pausebutton.configure(state='disabled');self.status.configure(text='Pause angefordert – offene Dateien werden geschlossen…')
     def poll(self):
         try:
             for _ in range(100):
                 typ,value=self.q.get_nowait()
-                if typ=='status': self.status.configure(text=value)
-                elif typ=='done':
-                    self.busy=False;self.progress.stop();self.data=value;self.fill();self.save()
-                    self.status.configure(text=f'{len(value["entries"])} Medien, {len(value["pairs"])} Treffer, {len(value["errors"])} Hinweise.')
-                    if value['errors']: self.status.configure(text=self.status.cget('text')+' Details im Suchstand.json.')
-                else:
-                    self.busy=False; self.progress.stop(); self.status.configure(text=value)
-                    if typ=='error':messagebox.showerror('Fehler',value)
+                if typ=='status':
+                    if not self.stop.is_set():self.status.configure(text=value)
+                elif typ=='checkpoint':
+                    self.data=value;self.save()
+                elif typ in ('done','paused','failure'):
+                    self.busy=False;self.progress.stop()
+                    error=None
+                    if typ=='failure':value,error=value
+                    if value is not None:
+                        self.data=value;self.fill();self.save()
+                    else:self.update_summary()
+                    self.search_buttons()
+                    n=len(self.data['pairs']) if self.data else 0
+                    if typ=='done':self.status.configure(text=f'Suchstufen abgeschlossen – {n} Treffer. Weitere Stufen über Fortsetzen.')
+                    elif typ=='paused':self.status.configure(text=f'Pausiert – {n} Treffer. Aufräumen oder Fortsetzen.')
+                    else:
+                        self.status.configure(text='Suche unterbrochen: '+str(error))
+                        messagebox.showerror('Fehler',str(error))
+                    if self.close_after_pause:
+                        self.destroy();return
         except queue.Empty:pass
         self.poll_job=self.after(100,self.poll)
     def save(self):
@@ -198,8 +255,14 @@ class App(SelectionMixin,tk.Tk):
         try:
             d=json.loads(Path(path).read_text(encoding='utf-8'))
             valid={i for i,e in enumerate(d['entries']) if Path(e['path']).is_absolute() and Path(e['path']).suffix.lower() in PHOTOS|VIDEOS and e['kind'] in ('Foto','Video') and unchanged(e)}
-            d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ('Exakt','Identischer Bildinhalt','Ähnliches Foto','Ähnliches Video','Video-Teilinhalte')]
-            self.data=d;self.loaded=False;self.checks.clear();self.blocked.clear();self.filtervar.set('Alle Gruppen');self.fill();self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
+            d['pairs']=[p for p in d['pairs'] if type(p['a']) is int and type(p['b']) is int and p['a']!=p['b'] and p['a'] in valid and p['b'] in valid and p['kind'] in ALL_KINDS]
+            self.data=d;self.loaded=False;self.checks.clear();self.blocked.clear();self.filtervar.set('Alle Gruppen');self.fill();self.search_buttons()
+            info=d.get('search',{})
+            if info.get('version')==1:
+                self.roots=info.get('roots',[]);self.foldertext.configure(text=f'{len(self.roots)} Ordner')
+                for k,v in self.stagevars.items():v.set(k in info.get('options',('1','2')))
+                self.visual.set(info.get('visual',True))
+            self.status.configure(text=f'Suchstand geladen: {len(d["pairs"])} unveränderte Treffer.');self.save()
         except Exception as e:messagebox.showerror('Suchstand',str(e))
     def rename(self,k,new_stem=None):
         if self.busy or self.current is None or not self.data:return
@@ -276,7 +339,9 @@ class App(SelectionMixin,tk.Tk):
             messagebox.showinfo('Papierkorb',f'{len(paths)} Dateien verschoben.')
         except Exception as e:messagebox.showerror('Papierkorb',str(e))
         finally:
-            self.checks.remove_files({i for i in selection if not os.path.exists(entries[i]['path'])})
+            removed={i for i in selection if not os.path.exists(entries[i]['path'])}
+            self.checks.remove_files(removed)
+            self.data['pairs']=[p for p in self.data['pairs'] if p['a'] not in removed and p['b'] not in removed]
             self.fill();self.save()
 
 def main():

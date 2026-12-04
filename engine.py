@@ -38,7 +38,7 @@ def video(path,stop):
     return sample_video(path,stop,signature,check)
 def video_match(a,b,stop):
     return match_video(a,b,stop,check,close)
-def scan(roots,stop,progress=lambda s:None,visual=True,cache_path=None):
+def collect_media(roots,stop):
     entries=[]; errors=[]; seen=set(); inode=set()
     for root in roots:
         check(stop)
@@ -62,6 +62,10 @@ def scan(roots,stop,progress=lambda s:None,visual=True,cache_path=None):
                     seen.add(key); inode.add(ident)
                     entries.append(dict(path=p,size=st.st_size,mtime=st.st_mtime_ns,kind='Foto' if ext in PHOTOS else 'Video',w=0,h=0,duration=0))
                 except OSError as e: errors.append(str(e))
+    return entries,errors
+
+def scan(roots,stop,progress=lambda s:None,visual=True,cache_path=None):
+    entries,errors=collect_media(roots,stop)
     progress(f'{len(entries)} Medien gefunden; exakte Prüfung...')
     groups=defaultdict(list); pairs=[]; exact=set(); all_hashes={}
     for i,e in enumerate(entries): groups[e['size']].append(i)

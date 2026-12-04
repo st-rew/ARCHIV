@@ -40,3 +40,8 @@ Foto-A nach Pixelzahl (Breite × Höhe), bei Gleichstand Dateigröße; Videos zu
 
 ## V2.2
 Kleine Vorschaubilder unmittelbar unter jeder Treffergruppe, automatische Zeilenumbrüche, gemeinsames vertikales Scrollen. Nur sichtbare Miniaturen werden im Hintergrund geladen, der RAM-Cache ist begrenzt. Markierungen weiterhin ausschließlich per Kästchen oder bestehenden Sammelaktionen; Miniaturen wählen nur die Vergleichsdatei, Doppelklick öffnet die Gruppen-Großansicht. Die Vorschau lässt sich wie bisher ausblenden. Suche, Cache, Gruppierung, Filter, Löschschutz und Suchstandformat bleiben unverändert.
+
+## V2.3
+Unabhängige kombinierbare Videosuchstufen 1 (exakt), 2 (verteilte Stichproben bei ungefähr gleicher Laufzeit), 3a (gekürzt, mindestens halbe Originallänge, Stichproben ungefähr pro Minute), 3b (zusätzlich etwa alle 15 Sekunden), 4 (bisherige dichte Ausschnittsuche). 1+2 voreingestellt. Fotos unverändert. Pause schließt die Suchdateien, dann kann aufgeräumt werden. Fortsetzen nutzt gespeicherten Suchstand, Fingerabdrücke und abgeschlossene Vergleichseinheiten, überspringt entfernte Dateien. Eine angefangene Einheit kann wiederholt werden. Suchstand laden und Fortsetzen auch nach Neustart; Markierungen werden weiterhin nicht über Programmneustart gespeichert. Stichproben sind keine Beweise vollständiger Identität; Ton wird nicht verglichen. Stufe 4 bleibt rechenintensiv und ist kein garantierter Vollständigkeitsnachweis.
+
+Stufe 4 speichert auch angefangene dichte Videoanalysen periodisch und bei Pause. Ein noch nicht abgeschlossener Hash- oder Paarvergleich kann beim Fortsetzen wiederholt werden. Die Fotoanalyse bleibt wie bisher und kann bei einer Unterbrechung der Vergleichsphase erneut vergleichen, nutzt aber ihre Fingerabdruckdateien.
