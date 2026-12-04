@@ -114,14 +114,16 @@ def bind_tree_inspection(tree, normal_click, inspect):
     """Never interpret a modified click or a different row as a double-click."""
     previous = [None]
     def location(e):
-        if tree.identify_region(e.x,e.y)!='cell':return None
+        region=tree.identify_region(e.x,e.y)
+        if region=='thumbnail' and hasattr(tree,'thumbnail_at'):return tree.thumbnail_at(e.x,e.y),'#0'
+        if region!='cell':return None
         return tree.identify_row(e.y),tree.identify_column(e.x)
     def first(e):
         previous[0]=location(e) if not e.state & 5 else None
         return normal_click(e)
     def double(e):
         loc=location(e)
-        if loc and loc[1] in ('#3','#4') and loc==previous[0] and not e.state & 5:
+        if loc and loc[1] in ('#0','#3','#4') and loc==previous[0] and not e.state & 5:
             previous[0]=None
             normal_click(e);inspect();return 'break'
         return first(e)

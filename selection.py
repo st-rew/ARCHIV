@@ -78,23 +78,27 @@ class SelectionMixin:
         self.current=None;self.anchor=None;self.row_anchor=None
         self.groups,self.edges=make_groups(self.data)
         self.rows={};self.rendered=set();self.group_numbers={}
-        self.strip.clear()
+        offsets={}
         if self.data:
             entries=self.data['entries']
             for n,g in enumerate(self.groups,1):
                 ids=g['members'];a=ids[0]
                 for i in ids:self.group_numbers[i]=n
-                for i in ids:
+                offsets[a]=next((compare(a,i,self.edges)['offset_a'] for i in ids[1:] if tuple(sorted((a,i))) in self.edges),0)
+                for pos,i in enumerate(ids):
                     iid=str(i);e=entries[i];role='A' if i==a else 'B'
                     self.rows[iid]=(g,role)
                     p=compare(a,i,self.edges) if i!=a else None
+                    if p is not None:offsets[i]=p['offset_b']
+                    displayrole='A' if pos==0 else f'B{pos}'
                     kind=('Exakt / Bildinhalt' if g['kinds']<=EXACT_KINDS else 'Ähnlich / gemischt') if p is None else p['kind']
                     detail=f'{e["w"]} × {e["h"]}' if e['w'] and e['h'] else '–'
                     if e['kind']=='Video':detail+=f' | {int(e["duration"])//60:02d}:{int(e["duration"])%60:02d}'
-                    self.tree.insert('','end',iid=iid,values=('☐',f'{n} · {role} ({len(ids)})',Path(e['path']).name,kind,f'{e["size"]/1048576:.2f} MB',detail,e['path']),tags=(f'g{(n-1)%len(COLORS)}_keep',))
+                    self.tree.insert('','end',iid=iid,values=('☐',f'{n} · {displayrole} ({len(ids)})',Path(e['path']).name,kind,f'{e["size"]/1048576:.2f} MB',detail,e['path']),tags=(f'g{(n-1)%len(COLORS)}_keep',))
         for n,(keep,marked) in enumerate(COLORS):
             self.tree.tag_configure(f'g{n}_keep',background=keep,foreground='#142331')
             self.tree.tag_configure(f'g{n}_marked',background=marked,foreground='#142331')
+        self.tree.set_media(self.data['entries'] if self.data else [],{str(i):n for i,n in self.group_numbers.items()},offsets)
         self.blocked.intersection_update(int(r) for r in self.rows)
         self.checks.cells.intersection_update(int(r) for r in self.rows)
         self.apply_filter()
@@ -110,12 +114,19 @@ class SelectionMixin:
             else:self.tree.detach(iid)
         self.anchor=None;self.row_anchor=None
         rows=self.tree.get_children()
-        if rows:self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.select()
+        if rows:self.tree.selection_set(rows[0]);self.tree.focus(rows[0]);self.tree.see(rows[0]);self.select()
         else:self.tree.selection_remove(self.tree.selection());self.current=None;self.schedule_preview()
         self.update_summary()
 
     def tree_click(self,event):
-        if self.busy or self.tree.identify_region(event.x,event.y)!='cell':return
+        if self.busy:return
+        region=self.tree.identify_region(event.x,event.y)
+        if region=='thumbnail':
+            iid=self.tree.thumbnail_at(event.x,event.y)
+            if iid in self.rows:
+                self.tree.selection_set(iid);self.tree.focus(iid);self.tree.focus_set();self.select()
+            return 'break'
+        if region!='cell':return
         iid=self.tree.identify_row(event.y);col=self.tree.identify_column(event.x)
         if iid not in self.rows:return
         if col=='#1' and self.hit_checkbox(iid,event.x,event.y):
@@ -135,8 +146,7 @@ class SelectionMixin:
         rect=self.tree.bbox(iid,'mark')
         if not rect:return False
         bx,by,w,h=rect
-        font=ttk.Style(self).lookup('Treeview','font') or 'TkDefaultFont'
-        f=tkfont.Font(root=self,font=font)
+        f=self.tree._font
         # Match the centered glyph, not the surrounding cell.
         halfw=max(f.measure('☐'),f.measure('☑'))/2
         halfh=min(h/2,f.metrics('linespace')/2)
@@ -191,17 +201,11 @@ class SelectionMixin:
         self.tree.selection_set(r);self.tree.focus(r);self.tree.see(r);self.select()
 
     def schedule_preview(self):
-        if self.preview_job is not None:
-            self.after_cancel(self.preview_job);self.preview_job=None
-        if self.current and self.showpreview.get() and self.winfo_height()>=440:
-            self.preview_job=self.after(100,self.render_preview)
-        else:self.strip.clear()
+        # Inline previews are drawn independently of the selected file.
+        pass
 
     def render_preview(self):
-        self.preview_job=None
-        if self.busy or not self.current or not self.showpreview.get() or self.winfo_height()<440:return
-        g=self.group_for_current()
-        if g:self.strip.set_group(self.data['entries'],g['members'],self.group_offsets(g),self.current['b'])
+        self.tree.refresh_layout()
 
     def jump_to_blocked(self,i):
         if str(i) not in self.rows:return

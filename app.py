@@ -10,7 +10,8 @@ from selection import SelectionMixin
 from engine import scan, Cancelled, deletion_plan, DeletionBlocked, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
 from inspection import show_comparison, reveal_file, bind_tree_inspection
-from group_preview import Gallery,show_group
+from group_preview import show_group
+from inline_table import InlineTable
 from grouping import compare
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
@@ -51,7 +52,7 @@ class Preview(ttk.Frame):
         self.photo=ImageTk.PhotoImage(bg);self.image.configure(image=self.photo,text='')
 class App(SelectionMixin,tk.Tk):
     def __init__(self):
-        super().__init__();self.title('MediaDuplicateFinder V2.1');self.geometry('900x540');self.minsize(580,340)
+        super().__init__();self.title('MediaDuplicateFinder V2.2');self.geometry('900x540');self.minsize(580,340)
         self.roots=[];self.data=None;self.marked=set();self.current=None;self.busy=False;self.q=queue.Queue();self.stop=threading.Event();self.visual=tk.BooleanVar(value=True)
         self.protocol('WM_DELETE_WINDOW',self.on_close)
         self.columnconfigure(0,weight=1);self.rowconfigure(4,weight=1)
@@ -82,11 +83,11 @@ class App(SelectionMixin,tk.Tk):
             f=ttk.Button(pairbar,text=f'Ordner {k}',command=lambda j=i:self.open_folder(j));f.grid(row=i,column=2,padx=2);self.folderbuttons.append(f)
             q=ttk.Button(pairbar,text=f'{k} einzeln löschen',command=lambda j=i:self.delete_single(j));q.grid(row=i,column=3,padx=2);self.singlebuttons.append(q)
         self.showpreview=tk.BooleanVar(value=True)
-        ttk.Checkbutton(pairbar,text='Vorschau',variable=self.showpreview,command=self.preview_visibility).grid(row=0,column=4,padx=2,sticky='w')
+        ttk.Checkbutton(pairbar,text='Vorschauen',variable=self.showpreview,command=self.preview_visibility).grid(row=0,column=4,padx=2,sticky='w')
         ttk.Button(pairbar,text='−',width=2,command=lambda:self.zoom(-1)).grid(row=1,column=4,sticky='w')
         ttk.Button(pairbar,text='+',width=2,command=lambda:self.zoom(1)).grid(row=1,column=4,sticky='e')
         result=ttk.Frame(self,padding=(4,0));result.grid(row=4,column=0,sticky='nsew');result.rowconfigure(0,weight=1);result.columnconfigure(0,weight=1)
-        self.tree=ttk.Treeview(result,columns=('mark','group','left','kind','size','dimensions','path'),show='headings',height=4,selectmode='browse')
+        self.tree=InlineTable(result,columns=('mark','group','left','kind','size','dimensions','path'))
         for c,title,w in [('mark','Löschen',65),('group','Gruppe / A-B',100),('left','Dateiname',175),('kind','Treffer zu A',130),('size','Größe',80),('dimensions','Auflösung / Dauer',125),('path','Vollständiger Pfad',320)]:
             self.tree.heading(c,text=title);self.tree.column(c,width=w,minwidth=w,stretch=c=='left',anchor='center' if c in ('mark','group') else 'w')
         self.vscroll=ttk.Scrollbar(result,orient='vertical',command=self.tree.yview)
@@ -95,8 +96,6 @@ class App(SelectionMixin,tk.Tk):
         self.tree.grid(row=0,column=0,sticky='nsew');self.vscroll.grid(row=0,column=1,sticky='ns');self.hscroll.grid(row=1,column=0,sticky='ew')
         self.tree.bind('<<TreeviewSelect>>',self.select);self.tree.bind('<Button-1>',self.tree_click)
         self.detail=ttk.Label(self,text='Eine Datei je Zeile. A ist die Vergleichsreferenz; B anklicken zum Vergleich.',padding=(6,2));self.detail.grid(row=5,column=0,sticky='ew')
-        self.previews=ttk.Frame(self,height=118);self.previews.grid(row=6,column=0,sticky='ew');self.previews.grid_propagate(False);self.previews.columnconfigure(0,weight=1);self.previews.rowconfigure(0,weight=1)
-        self.strip=Gallery(self.previews,True,self.select_file,lambda i:self.inspect());self.strip.grid(row=0,column=0,sticky='nsew')
         bind_tree_inspection(self.tree,self.tree_click,self.inspect)
         self.bind('<Configure>',self.resize)
         for key,d in [('<Control-minus>',-1),('<Control-plus>',1),('<Control-KP_Subtract>',-1),('<Control-KP_Add>',1)]:
@@ -105,16 +104,11 @@ class App(SelectionMixin,tk.Tk):
     def resize(self,event):
         if event.widget is self:self.preview_visibility()
     def preview_visibility(self):
-        shown=self.showpreview.get() and self.winfo_height()>=440
-        if shown:self.previews.grid()
-        else:self.previews.grid_remove()
-        if shown!=getattr(self,'preview_shown',None):
-            self.preview_shown=shown
-            if hasattr(self,'preview_job'):self.schedule_preview()
+        if hasattr(self,'tree'):self.tree.set_previews(self.showpreview.get())
     def zoom(self,d):
         for name in ('TkDefaultFont','TkTextFont','TkHeadingFont','TkMenuFont','TkFixedFont'):
             f=tkfont.nametofont(name);n=f.cget('size');f.configure(size=(1 if n>=0 else -1)*max(6,min(18,abs(n)+d)))
-        self.update_idletasks();return 'break'
+        self.tree.refresh_layout();self.update_idletasks();return 'break'
     def folder_dialog(self):
         if self.busy:return
         win=tk.Toplevel(self);win.title('Suchordner');win.geometry('600x300');win.transient(self)
@@ -159,7 +153,6 @@ class App(SelectionMixin,tk.Tk):
     def on_close(self):
         if self.busy:
             self.stop.set(); return
-        self.strip.clear()
         self.destroy()
     def add(self):
         if self.busy:return
@@ -220,7 +213,8 @@ class App(SelectionMixin,tk.Tk):
             new_stem=simpledialog.askstring('Datei umbenennen',f'Neuer Name ohne Dateiendung ({old.suffix} bleibt erhalten):{hint}',initialvalue=old.stem,parent=self)
         if new_stem is None:return
         iid=self.tree.selection()[0] if self.tree.selection() else None
-        self.strip.clear()
+        if not self.tree.pause_loading():
+            messagebox.showwarning('Vorschau','Eine Videovorschau wird noch gelesen. Bitte erneut versuchen.');return
         try:
             new_path=rename_media(entry,new_stem)
             self.status.configure(text=f'Umbenannt: {Path(new_path).name}. Löschmarkierungen unverändert.')
@@ -274,8 +268,9 @@ class App(SelectionMixin,tk.Tk):
         except Exception as e:
             messagebox.showerror('Nichts verschoben',str(e)+'\nDeine Häkchen bleiben unverändert.')
             return
+        if not self.tree.pause_loading():
+            messagebox.showwarning('Vorschau','Eine Videovorschau wird noch gelesen. Nichts wurde verschoben. Häkchen unverändert.');return
         self.blocked.clear()
-        self.strip.clear()
         try:
             recycle(paths)
             messagebox.showinfo('Papierkorb',f'{len(paths)} Dateien verschoben.')
@@ -296,7 +291,7 @@ def main():
                 a.data=scan([d],threading.Event()); a.fill(); a.update()
                 assert len(a.tree.get_children())==2
                 a.tree.selection_set(a.tree.get_children()[0]);a.select();a.update()
-                a.render_preview();a.update();assert len(a.strip.ids)==2
+                a.render_preview();a.update();assert [ids for kind,ids,_,_ in a.tree._blocks if kind=='tiles']==[a.tree.get_children()]
                 groupwin=a.inspect();a.update();assert len(groupwin.gallery.ids)==2;groupwin.destroy();a.update()
                 win=a.inspect_pair();a.update();assert all(p.source is not None and p.photo is not None for p in win.panes)
                 win.panes[0].set_fit(False);assert win.panes[0].photo.width()==100
@@ -317,7 +312,7 @@ def main():
                 a.geometry('640x420');a.update()
                 for widget in [a.deletebutton,*a.bulkbuttons,*a.markbuttons,*a.renamebuttons,*a.folderbuttons,*a.singlebuttons,a.tree,a.vscroll,a.hscroll]:
                     assert widget.winfo_ismapped() and widget.winfo_rootx()+widget.winfo_width()<=a.winfo_rootx()+a.winfo_width() and widget.winfo_rooty()+widget.winfo_height()<=a.winfo_rooty()+a.winfo_height(), 'Action outside small window: '+str(widget)
-                assert a.tree.winfo_height()>50 and not a.previews.winfo_ismapped()
+                assert a.tree.winfo_height()>50
                 a.geometry('800x500');a.update()
                 row=a.tree.get_children()[0]; a.tree.see(row);a.update()
                 x,y,w,h=a.tree.bbox(row,'mark');a.tree.event_generate('<Button-1>',x=x+2,y=y+h//2);a.update();assert not a.marked
@@ -341,7 +336,6 @@ def main():
                     a.geometry('640x420+20+20');a.update();time.sleep(.2)
                     ImageGrab.grab(window=hwnd).save('UI-Windows-640x420.png')
             finally:
-                a.strip.clear()
                 a.destroy()
         selection_smoke()
         return
@@ -393,7 +387,6 @@ def main():
                 assert not a.marked and not a.tree.get_children()
             finally:
                 a.confirm_delete,messagebox.showinfo,messagebox.showerror=original_ask,original_info,original_error
-                a.strip.clear()
                 a.destroy()
         bulk_recycle_smoke()
         return
@@ -462,6 +455,11 @@ def selection_smoke():
             click('0');assert a.marked==set(ids)-{ids[2]}
             assert a.tree.set(str(ids[2]),'mark')=='☐'
             a.clear_marks()
+            # Enable inline previews and verify every file has one tile, in order.
+            a.showpreview.set(True);a.preview_visibility();a.geometry('900x540');a.update()
+            tiles=[i for kind,ids2,_,_ in a.tree._blocks if kind=='tiles' for i in ids2]
+            assert tiles==list(a.tree.get_children()) and len(tiles)==5
+            a.showpreview.set(False);a.preview_visibility();a.update()
             # Similarity chain is shown together, not falsely described as exact.
             a.data['pairs']=[dict(a=0,b=2,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=2,b=4,kind='Ähnliches Foto',score=None,offset_a=0,offset_b=0,span=0),dict(a=6,b=7,kind='Exakt',score=100,offset_a=0,offset_b=0,span=0)]
             for i,n in ((0,3000),(2,2000),(4,1000)):a.data['entries'][i]['size']=n
