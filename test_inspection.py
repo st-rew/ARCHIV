@@ -1,7 +1,8 @@
 import os,tempfile,unittest,tkinter as tk
 from pathlib import Path
+from tkinter import ttk
 from PIL import Image
-from inspection import show_comparison, reveal_file
+from inspection import show_comparison, reveal_file, bind_tree_inspection
 
 class InspectionTest(unittest.TestCase):
     def test_comparison(self):
@@ -23,4 +24,22 @@ class InspectionTest(unittest.TestCase):
                 self.assertEqual(calls,[str(p) for p in paths]);win.destroy();root.update()
                 with self.assertRaises(OSError):reveal_file(str(Path(d)/'fehlt.png'))
             finally:root.destroy()
+    def test_double_click_does_not_consume_modified_click(self):
+        root=tk.Tk();root.geometry('700x400');calls=[]
+        try:
+            tree=ttk.Treeview(root,columns=('a','b','filea','fileb'),show='headings',height=4)
+            for k in ('a','b','filea','fileb'):tree.column(k,width=100)
+            tree.pack(fill='both',expand=True)
+            for i in range(10):tree.insert('','end',iid=str(i),values=('','','A','B'))
+            root.update()
+            bind_tree_inspection(tree,lambda e:calls.append(('normal',e.state & 5)) or 'break',lambda:calls.append(('inspect',0)))
+            x,y,w,h=tree.bbox('0','filea');x+=w//2;y+=h//2
+            def click(t,state):
+                tree.event_generate('<ButtonPress-1>',x=x,y=y,time=t,state=state)
+                tree.event_generate('<ButtonRelease-1>',x=x,y=y,time=t+1,state=state);root.update()
+            click(1000,0);click(1050,1)
+            self.assertEqual(calls,[('normal',0),('normal',1)])
+            click(2000,0);click(2050,0)
+            self.assertEqual(calls[-3:],[('normal',0),('normal',0),('inspect',0)])
+        finally:root.destroy()
 if __name__=='__main__':unittest.main()

@@ -9,7 +9,7 @@ cv2.setNumThreads(1)
 from selection import SelectionMixin
 from engine import scan, Cancelled, deletion_plan, rename_media, unchanged, PHOTOS, VIDEOS
 from recycle import recycle
-from inspection import show_comparison, reveal_file
+from inspection import show_comparison, reveal_file, bind_tree_inspection
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
 STATE=BASE/'Suchstand.json'
@@ -99,11 +99,11 @@ class App(SelectionMixin,tk.Tk):
             p.grid(row=0,column=i,sticky='nsew')
             p.image.bind('<Double-Button-1>',lambda e:self.inspect())
             p.title.bind('<Double-Button-1>',lambda e:self.inspect())
-        self.tree.bind('<Double-Button-1>',self.inspect_double)
+        bind_tree_inspection(self.tree,self.tree_click,self.inspect)
         self.bind('<Configure>',self.resize)
         for key,d in [('<Control-minus>',-1),('<Control-plus>',1),('<Control-KP_Subtract>',-1),('<Control-KP_Add>',1)]:
             self.bind(key,lambda e,d=d:self.zoom(d))
-        self.setup_selection(actions);self.update_summary();self.after(100,self.poll)
+        self.setup_selection(actions);self.update_summary();self.poll_job=self.after(100,self.poll)
     def resize(self,event):
         if event.widget is self:self.preview_visibility()
     def preview_visibility(self):
@@ -135,12 +135,6 @@ class App(SelectionMixin,tk.Tk):
     def reveal_path(self,p):
         try:reveal_file(p)
         except OSError as e:messagebox.showerror('Datei im Explorer zeigen',str(e),parent=self)
-    def inspect_double(self,event):
-        if self.tree.identify_region(event.x,event.y)=='cell' and self.tree.identify_column(event.x) in ('#3','#4'):
-            iid=self.tree.identify_row(event.y)
-            if iid:
-                self.tree.selection_set(iid);self.tree.focus(iid);self.select();self.inspect()
-            return 'break'
     def inspect(self):
         if self.busy or self.current is None:return
         win=show_comparison(self,self.data['entries'],self.current,self.reveal_path)
@@ -150,6 +144,12 @@ class App(SelectionMixin,tk.Tk):
         if self.current is None or self.busy:return
         i=self.current[('a','b')[k]]
         self.delete({i})
+    def destroy(self):
+        for job in (getattr(self,'poll_job',None),getattr(self,'preview_job',None)):
+            if job is not None:
+                try:self.after_cancel(job)
+                except tk.TclError:pass
+        super().destroy()
     def on_close(self):
         if self.busy:
             self.stop.set(); return
@@ -186,7 +186,7 @@ class App(SelectionMixin,tk.Tk):
                     self.busy=False; self.progress.stop(); self.status.configure(text=value)
                     if typ=='error':messagebox.showerror('Fehler',value)
         except queue.Empty:pass
-        self.after(100,self.poll)
+        self.poll_job=self.after(100,self.poll)
     def save(self):
         if self.data is None:return
         try:

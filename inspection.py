@@ -108,3 +108,22 @@ def show_comparison(parent, entries, pair, reveal):
     ttk.Button(win,text='Schließen',command=win.destroy).grid(row=1,column=0,columnspan=2,pady=4)
     win.bind('<Escape>',lambda e:win.destroy())
     return win
+
+
+def bind_tree_inspection(tree, normal_click, inspect):
+    """Never interpret a modified click or a different row as a double-click."""
+    previous = [None]
+    def location(e):
+        if tree.identify_region(e.x,e.y)!='cell':return None
+        return tree.identify_row(e.y),tree.identify_column(e.x)
+    def first(e):
+        previous[0]=location(e) if not e.state & 5 else None
+        return normal_click(e)
+    def double(e):
+        loc=location(e)
+        if loc and loc[1] in ('#3','#4') and loc==previous[0] and not e.state & 5:
+            previous[0]=None
+            normal_click(e);inspect();return 'break'
+        return first(e)
+    tree.bind('<Button-1>',first)
+    tree.bind('<Double-Button-1>',double)
